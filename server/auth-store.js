@@ -1,5 +1,5 @@
 import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 
 // Credentials + the session signing key for remote access.
@@ -18,8 +18,12 @@ export class AuthStore {
     if (existsSync(this.path)) {
       try {
         data = JSON.parse(readFileSync(this.path, "utf8"));
-      } catch {
-        data = null; // corrupt file: start over rather than crash the server
+      } catch (e) {
+        // Corrupt file: warn, preserve the original, then start over.
+        // This avoids silent mass-revocation and allows manual recovery.
+        console.warn(`[fleetview] could not read ${this.path} (${e.message}); saving corrupt copy to ${this.path}.corrupt and starting fresh.`);
+        renameSync(this.path, this.path + ".corrupt");
+        data = null;
       }
     }
     this.data = {
@@ -32,8 +36,14 @@ export class AuthStore {
 
   _save() {
     mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(this.path, JSON.stringify(this.data, null, 2));
-    chmodSync(this.path, 0o600);
+    try {
+      writeFileSync(this.path, JSON.stringify(this.data, null, 2), { mode: 0o600 });
+      chmodSync(this.path, 0o600); // correct permissions on an already-existing file
+    } catch (e) {
+      // A failed write here means credentials or the signing key did not persist.
+      // Continuing as if they had is worse than crashing.
+      throw e;
+    }
   }
 
   isEnrolled() {
@@ -41,7 +51,7 @@ export class AuthStore {
   }
 
   credentials() {
-    return this.data.credentials.map((c) => ({ ...c }));
+    return this.data.credentials.map((c) => ({ ...c, transports: [...c.transports] }));
   }
 
   addCredential({ id, publicKey, counter, transports }) {
@@ -92,7 +102,7 @@ export class AuthStore {
     const [payload, sig] = String(value || "").split(".");
     if (!payload || !sig) return null;
     const expected = this._sign(payload);
-    // Compare via Buffers of equal length; timingSafeEqual throws on a mismatch.
+    // Compare via Buffers of equal length; timingSafeEqual throws only on unequal length.
     const a = Buffer.from(sig);
     const b = Buffer.from(expected);
     if (a.length !== b.length || !timingSafeEqual(a, b)) return null;

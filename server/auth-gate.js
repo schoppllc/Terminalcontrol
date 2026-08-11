@@ -5,7 +5,12 @@ export function parseCookies(header) {
   for (const part of String(header || "").split(";")) {
     const i = part.indexOf("=");
     if (i < 0) continue;
-    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    try {
+      out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    } catch {
+      // Malformed percent-encoding: skip this segment, continue parsing others
+      continue;
+    }
   }
   return out;
 }
@@ -25,7 +30,12 @@ export function parseCookies(header) {
  */
 export function makeGate({ store, servePort }) {
   return function gate({ localPort, headers }) {
-    if (localPort !== servePort) return { ok: true, login: null }; // local: status quo
+    // Treat as local (no auth required) only if localPort is provably a valid number and differs
+    // from servePort. Anything unexpected — wrong type, NaN, missing — requires auth.
+    // This fails closed: a type mismatch or missing port forces the auth-required branch.
+    if (typeof localPort === "number" && !Number.isNaN(localPort) && localPort !== servePort) {
+      return { ok: true, login: null }; // local: status quo
+    }
     const raw = parseCookies(headers?.cookie)[SESSION_COOKIE];
     const claims = raw ? store.verifySession(raw) : null;
     if (!claims) return { ok: false, reason: "unauthenticated" };

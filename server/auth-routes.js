@@ -54,10 +54,21 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
     return raw ? store.verifySession(raw) : null;
   };
 
+  // Same empty-allow-list semantics as gate() in auth-gate.js: a valid session
+  // is authenticated unless a NON-EMPTY allow list excludes it. `isAllowed()`
+  // can't express "empty list" (`[].includes(x)` is always false), so this
+  // checks allowedLogins().length directly — same fix, same reason as gate().
+  // Deliberately NOT store.isAllowed() here; see gate() for the full rationale.
+  const sessionAuthenticated = (claims) => {
+    if (!claims) return false;
+    const allowed = store.allowedLogins();
+    return allowed.length === 0 || allowed.includes(claims.login);
+  };
+
   router.get("/auth/status", (req, res) => {
     const claims = sessionOf(req);
     res.json({
-      authenticated: Boolean(claims && store.isAllowed(claims.login)),
+      authenticated: sessionAuthenticated(claims),
       enrolled: store.isEnrolled(),
       login: claims?.login || null,
       canEnroll: isLocal(req),

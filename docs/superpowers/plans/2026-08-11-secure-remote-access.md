@@ -524,6 +524,11 @@ export function tailnetName() {
       execFileSync("tailscale", ["status", "--json"], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
+        // Bounded because this runs synchronously at startup, before the
+        // listener exists. An installed-but-logged-out daemon never answers
+        // `status`, which would otherwise hang FleetView forever. A healthy
+        // daemon replies in milliseconds; timing out just means remote off.
+        timeout: 2000,
       })
     );
   } catch {

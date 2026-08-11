@@ -306,7 +306,7 @@ This is the security core. It gets its own task so a reviewer can reject it inde
 
 **Interfaces:**
 - Consumes: `AuthStore#verifySession`, `AuthStore#isAllowed` from Task 1.
-- Produces: `makeGate({ store, servePort, sessionTtlMs })` returning
+- Produces: `makeGate({ store, servePort })` returning
   `gate({ localPort, headers }) => {ok: true, login: string|null} | {ok: false, reason: "unauthenticated"|"forbidden-login"}`
   and the named export `parseCookies(header: string) => Record<string,string>`, plus the constant `SESSION_COOKIE = "fleet_session"`.
 
@@ -403,7 +403,13 @@ export function parseCookies(header) {
   for (const part of String(header || "").split(";")) {
     const i = part.indexOf("=");
     if (i < 0) continue;
-    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    try {
+      out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    } catch {
+      // Malformed percent-encoding (`x=%`): treat this segment as absent rather
+      // than letting a URIError escape — the gate must always return a verdict.
+      continue;
+    }
   }
   return out;
 }
@@ -423,7 +429,12 @@ export function parseCookies(header) {
  */
 export function makeGate({ store, servePort }) {
   return function gate({ localPort, headers }) {
-    if (localPort !== servePort) return { ok: true, login: null }; // local: status quo
+    // Fails closed on purpose: only a port that is provably a number AND not
+    // the serve port skips auth. A string, undefined, or NaN would otherwise
+    // satisfy `!== servePort` and bypass the gate on the port it protects.
+    if (typeof localPort === "number" && !Number.isNaN(localPort) && localPort !== servePort) {
+      return { ok: true, login: null }; // local: status quo
+    }
     const raw = parseCookies(headers?.cookie)[SESSION_COOKIE];
     const claims = raw ? store.verifySession(raw) : null;
     if (!claims) return { ok: false, reason: "unauthenticated" };

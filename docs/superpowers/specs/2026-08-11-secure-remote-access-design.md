@@ -74,8 +74,10 @@ by header. The dedicated port is the only thing `tailscale serve` is configured
 to proxy to.
 
 Loopback on 4280 staying unauthenticated is deliberate: physical access to an
-unlocked Mac is already game over, and preserving it keeps `npm run go` and
-enrollment working without a second credential bound to a `localhost` origin.
+unlocked Mac is already game over, and preserving it keeps `npm run go` working
+untouched. It also gives the two host-only controls a home — opening an
+enrollment window, and editing the allowed-logins list — which is what makes
+"only from the Mac" enforceable rather than advisory.
 
 ## Components
 
@@ -128,9 +130,24 @@ lifetime, not a global `pmset` change.
 
 ## Session lifecycle
 
-- **Enrollment:** at the desk on `localhost:4280`, unauthenticated. Touch ID
-  registers a credential with RP ID = the `ts.net` hostname. The iPhone inherits
-  it through iCloud Keychain passkey sync; no separate enrollment.
+- **Enrollment:** over `https://<device>.<tailnet>.ts.net`, opened from the host
+  itself via MagicDNS. **Not** over `localhost:4280` — WebAuthn requires `rp.id`
+  to equal or be a registrable suffix of the calling page's domain, and the
+  `ts.net` name is neither for `localhost`, so `navigator.credentials.create()`
+  would throw `SecurityError` before a request ever left the browser. A passkey
+  bound to `localhost` would be useless remotely, so there is no second
+  credential; there is one origin, and it is the remote one.
+
+  Because that origin is the remote listener, registration is not gated on which
+  listener the request arrived at. It is gated on an **explicitly opened
+  enrollment window**: `POST /auth/enroll/open`, reachable only on
+  `localhost:4280`, opens a 10-minute window during which the register routes
+  work. Outside a window they return 403. The window is in-memory only — a
+  server restart closes it, which is intended.
+
+  The iPhone inherits the credential through iCloud Keychain passkey sync; no
+  separate enrollment. Adding an unrelated device means opening a new window
+  from the host.
 - **Authentication:** on the Serve listener, `/auth/status` returns unauthorized,
   the client runs an assertion, the server verifies and sets the cookie.
 - **Cookie:** `HttpOnly`, `Secure`, `SameSite=Strict`, signed. 12-hour lifetime,
@@ -141,7 +158,11 @@ lifetime, not a global `pmset` change.
   Mac and re-enroll.
 - **Allowed logins:** an explicit list checked against `Tailscale-User-Login`
   before a challenge is issued, so an unknown tailnet user never reaches the
-  ceremony.
+  ceremony. The list is **curated, never self-growing** — the login path must
+  not add to it, or the "list" becomes whatever a forgeable header claims. It is
+  written once at enrollment (the identity that completed the ceremony) and
+  edited thereafter from a settings panel served only on `localhost:4280`, so
+  who may connect remotely can only be changed while sitting at the Mac.
 
 ## Mobile view
 

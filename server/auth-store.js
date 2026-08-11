@@ -21,8 +21,15 @@ export class AuthStore {
       } catch (e) {
         // Corrupt file: warn, preserve the original, then start over.
         // This avoids silent mass-revocation and allows manual recovery.
-        console.warn(`[fleetview] could not read ${this.path} (${e.message}); saving corrupt copy to ${this.path}.corrupt and starting fresh.`);
-        renameSync(this.path, this.path + ".corrupt");
+        // Find an unused .corrupt filename to avoid overwriting prior incidents.
+        let corruptPath = this.path + ".corrupt";
+        let i = 1;
+        while (existsSync(corruptPath)) {
+          corruptPath = this.path + ".corrupt." + i;
+          i++;
+        }
+        console.warn(`[fleetview] could not read ${this.path} (${e.message}); saving corrupt copy to ${corruptPath} and starting fresh.`);
+        renameSync(this.path, corruptPath);
         data = null;
       }
     }
@@ -36,14 +43,9 @@ export class AuthStore {
 
   _save() {
     mkdirSync(dirname(this.path), { recursive: true });
-    try {
-      writeFileSync(this.path, JSON.stringify(this.data, null, 2), { mode: 0o600 });
-      chmodSync(this.path, 0o600); // correct permissions on an already-existing file
-    } catch (e) {
-      // A failed write here means credentials or the signing key did not persist.
-      // Continuing as if they had is worse than crashing.
-      throw e;
-    }
+    // Deliberately unguarded: a failed write here means credentials or the signing key did not persist, and continuing as if they had would leave the next start silently disagreeing about who is enrolled.
+    writeFileSync(this.path, JSON.stringify(this.data, null, 2), { mode: 0o600 });
+    chmodSync(this.path, 0o600); // correct permissions on an already-existing file
   }
 
   isEnrolled() {

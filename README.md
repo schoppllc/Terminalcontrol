@@ -114,30 +114,70 @@ The local `curl` hooks send no `Origin` and are allowed.
 
 ## Remote access (securely)
 
-Because there's no app auth, **never expose FleetView with a public URL** (no
-`tailscale funnel`, ngrok-to-public, or open port). Reach it over a private,
-authenticated network instead. Recommended: **Tailscale** (WireGuard mesh).
+**Never expose FleetView with a public URL** (no `tailscale funnel`,
+ngrok-to-public, or open port). Reach it over a private, authenticated network
+instead: **Tailscale** (WireGuard mesh) for transport, gating a **passkey**
+(WebAuthn) session for auth. Tailscale alone only proves which device you're
+on — it is never sufficient by itself; the passkey is what actually authorizes
+a request.
+
+FleetView listens on two loopback ports. `4280` is the one you already know —
+unauthenticated, for the browser sitting at the Mac. `4290` is a second,
+gated listener: every request there needs a valid passkey session, and it's
+the *only* port `tailscale serve` is ever allowed to point at.
 
 1. Install Tailscale on the host **and** each device you'll connect from; sign in;
    **enable 2FA** on the Tailscale account (an authenticator app is fine).
 2. Keep FleetView on the default **loopback** bind.
-3. Front it with a tailnet-only proxy (HTTPS, never public):
+3. Front the **gated** port with a tailnet-only proxy (HTTPS, never public):
    ```bash
-   tailscale serve --bg 4280
+   tailscale serve --bg --https=443 http://127.0.0.1:4290
    ```
-4. Tell FleetView's guard to trust your tailnet name, and bake it into the
-   login service so it survives reboots:
-   ```bash
-   FLEET_ALLOWED_HOSTS=<machine>.<tailnet>.ts.net npm run service:install
-   ```
-   (find the name with `tailscale status` / the admin console). Without this, the
-   guard rejects proxied requests with a 403.
-5. Harden the tailnet in the admin console: turn on **device approval**, and add an
-   **ACL** allowing only your devices to reach this host on `:4280`.
+   The `4290` matters absolutely — point serve at `4280` instead and you proxy
+   the tailnet straight past the gate: every device on your tailnet gets an
+   unauthenticated shell, and it looks like it worked.
+4. Harden the tailnet in the admin console: turn on **device approval**, and add an
+   **ACL** allowing only your devices to reach this host.
+
+### Enrolling a passkey
+
+Do this once, at the Mac:
+
+1. On the Mac, open **http://localhost:4280**, open the **⚙ settings panel**, and
+   click **"Allow a new passkey"** — this opens a 10-minute enrollment window.
+2. While it's open, visit `https://<machine>.<tailnet>.ts.net` (find the name
+   with `tailscale status` / the admin console) on the device you're adding, and
+   create the passkey there.
+
+Enrollment can't happen at `localhost:4280` itself: a passkey is bound to the
+domain of the page that created it, and a passkey bound to `localhost` would be
+useless against the remote origin — so there's one credential, created at the
+one origin that matters.
+
+Devices signed into the same iCloud Keychain (e.g. an iPhone) inherit the
+credential automatically; no separate enrollment.
+
+### Verifying the gate is live
+
+Before trusting it with real access, confirm the unauthenticated path is
+actually closed:
+
+```bash
+curl -i https://<machine>.<tailnet>.ts.net/api/panes
+```
+
+Expect **401 Unauthorized**. A **200** means `tailscale serve` is pointed at
+the wrong port (`4280` instead of `4290`) and there is no auth in front of
+your shells — fix step 3 above before using this anywhere but your own tailnet.
 
 Then browse to `https://<machine>.<tailnet>.ts.net` from any approved device,
-anywhere. Nothing is ever exposed to the public internet; access requires a
-signed-in, approved device on your tailnet.
+anywhere, and unlock with the passkey. Nothing is ever exposed to the public
+internet; access requires a signed-in, approved device on your tailnet **and**
+a passkey assertion.
+
+Lost or stolen a device? `npm run auth:reset` revokes every passkey and
+session instantly (see [`server/auth-reset.js`](server/auth-reset.js)); walk
+back to the Mac and re-enroll.
 
 ## Interactions
 

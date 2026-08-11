@@ -1083,7 +1083,11 @@ if (RP_ID) {
   serveServer.listen(SERVE_PORT, "127.0.0.1", () => {
     console.log(`  ▦ remote → https://${RP_ID}  (tailscale serve → 127.0.0.1:${SERVE_PORT})`);
     if (!authStore.isEnrolled()) {
-      console.log(`    no passkey enrolled yet — open http://localhost:${PORT} here to enroll.`);
+      // Enrollment CANNOT happen at localhost: a passkey is bound to the domain
+      // of the page that created it, so it must be created at the ts.net origin.
+      // The window that permits it is opened from localhost — hence both URLs.
+      console.log(`    no passkey yet — open enrollment at http://localhost:${PORT},`);
+      console.log(`    then visit https://${RP_ID} to add it.`);
     }
   });
 } else {

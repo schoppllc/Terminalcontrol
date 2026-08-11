@@ -144,6 +144,12 @@ app.use((req, res, next) =>
   sameOrigin(req) ? next() : res.status(403).end("forbidden: cross-origin")
 );
 
+// The client bundle itself must be reachable unauthenticated on the remote
+// listener too — it's what renders the auth screen and runs the WebAuthn
+// ceremony. Serving real files out of DIST here means they never reach the
+// gate below at all; only unmatched paths (API calls, deep links) do.
+app.use(express.static(DIST));
+
 // Dropped images arrive as base64 data URLs, so allow a generous JSON body.
 app.use(express.json({ limit: "30mb" }));
 
@@ -151,10 +157,24 @@ if (RP_ID) {
   app.use(makeAuthRouter({ store: authStore, rpID: RP_ID, servePort: SERVE_PORT, sessionTtlMs: SESSION_TTL_MS }));
 }
 
+// The exact set of paths auth-routes.js mounts. A prefix check would let any
+// future route added under /auth/ silently skip the gate; this can't drift
+// that way because it's a literal membership test.
+const AUTH_ROUTES = new Set([
+  "/auth/status",
+  "/auth/enroll/open",
+  "/auth/enroll/close",
+  "/auth/register/options",
+  "/auth/register/verify",
+  "/auth/login/options",
+  "/auth/login/verify",
+  "/auth/logout",
+]);
+
 // Everything below is shells and shell state. On the remote listener a valid
 // passkey session is required; on loopback nothing changes.
 app.use((req, res, next) => {
-  if (req.path.startsWith("/auth/")) return next();
+  if (AUTH_ROUTES.has(req.path)) return next();
   const verdict = gate({ localPort: req.socket.localPort, headers: req.headers });
   if (verdict.ok) {
     // Slide the window: an active session shouldn't expire mid-use. Re-issuing
@@ -447,7 +467,9 @@ app.post("/hook/prompt", (req, res) => {
 });
 
 // --- Static client -------------------------------------------------------
-app.use(express.static(DIST));
+// express.static(DIST) is mounted earlier (before the gate) so real files are
+// never gated; this catch-all only handles client-side routes that don't
+// match a file — an authenticated deep link past the gate above.
 app.get("*", (_req, res) => res.sendFile(join(DIST, "index.html")));
 
 // --- HTTP + WebSocket wiring ---------------------------------------------

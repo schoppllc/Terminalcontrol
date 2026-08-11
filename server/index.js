@@ -13,6 +13,10 @@ import { TaskStore } from "./task-store.js";
 import { ensureHooks } from "./setup-hooks.js";
 import { listDirs, makeDir } from "./fs-browse.js";
 import { preflight } from "../scripts/preflight.js";
+import { AuthStore } from "./auth-store.js";
+import { makeGate, SESSION_COOKIE } from "./auth-gate.js";
+import { makeAuthRouter } from "./auth-routes.js";
+import { tailnetName } from "./tailscale.js";
 
 // Check for tmux / curl / claude FIRST, so any missing-dependency warning is the
 // most prominent thing the user sees — not buried under later startup logs.
@@ -25,6 +29,15 @@ const PORT = Number(process.env.FLEET_PORT) || 4280;
 // FLEET_HOST=0.0.0.0) only on a trusted/firewalled network, and understand the risk.
 const HOST = process.env.FLEET_HOST || "127.0.0.1";
 const isLoopback = HOST === "127.0.0.1" || HOST === "::1" || HOST === "localhost";
+// The remote listener. `tailscale serve` is pointed at THIS port and nothing
+// else is, which is what makes the port a trustworthy statement about how a
+// request arrived — see server/auth-gate.js. 4281 is deliberately avoided: the
+// EADDRINUSE message below tells users to retry there.
+const SERVE_PORT = Number(process.env.FLEET_SERVE_PORT) || 4290;
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12h, refreshed on activity
+const authStore = new AuthStore(join(homedir(), ".fleetview", "auth.json"));
+const RP_ID = tailnetName();
+const gate = makeGate({ store: authStore, servePort: SERVE_PORT });
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
 const DIST = join(ROOT, "dist");
@@ -91,6 +104,11 @@ const ALLOWED_HOSTS = (process.env.FLEET_ALLOWED_HOSTS || "")
   .split(",")
   .map((s) => s.trim().toLowerCase())
   .filter(Boolean);
+// The tailnet name is inherently trusted: serve terminates TLS for it and
+// proxies here, so requiring the user to also set FLEET_ALLOWED_HOSTS by hand
+// would only produce confusing 403s. RP_ID is already this same lookup (see
+// above) — reusing it avoids a second ~2s `tailscale status` shell-out.
+if (RP_ID && !ALLOWED_HOSTS.includes(RP_ID)) ALLOWED_HOSTS.push(RP_ID);
 
 function hostnameOf(h) {
   return String(h || "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
@@ -128,6 +146,35 @@ app.use((req, res, next) =>
 
 // Dropped images arrive as base64 data URLs, so allow a generous JSON body.
 app.use(express.json({ limit: "30mb" }));
+
+if (RP_ID) {
+  app.use(makeAuthRouter({ store: authStore, rpID: RP_ID, servePort: SERVE_PORT, sessionTtlMs: SESSION_TTL_MS }));
+}
+
+// Everything below is shells and shell state. On the remote listener a valid
+// passkey session is required; on loopback nothing changes.
+app.use((req, res, next) => {
+  if (req.path.startsWith("/auth/")) return next();
+  const verdict = gate({ localPort: req.socket.localPort, headers: req.headers });
+  if (verdict.ok) {
+    // Slide the window: an active session shouldn't expire mid-use. Re-issuing
+    // costs an HMAC, and only on the remote listener.
+    if (verdict.login) {
+      res.cookie(SESSION_COOKIE, authStore.mintSession(verdict.login, SESSION_TTL_MS), {
+        httpOnly: true,
+        secure: true,
+        sameSite: "strict",
+        maxAge: SESSION_TTL_MS,
+        path: "/",
+      });
+    }
+    return next();
+  }
+  // The client is a SPA: serving index.html lets it render the auth screen
+  // instead of showing a bare 401 body.
+  if (req.method === "GET" && req.accepts("html")) return res.status(401).sendFile(join(DIST, "index.html"));
+  res.status(401).json({ error: verdict.reason });
+});
 
 // --- Panes ---------------------------------------------------------------
 app.get("/api/panes", (req, res) => res.json(ptys.list(req.query.session)));
@@ -413,6 +460,13 @@ server.on("upgrade", (req, socket, head) => {
     socket.destroy();
     return;
   }
+  // Guarding /api alone would leave /term?pane= open — that IS the terminal.
+  const verdict = gate({ localPort: req.socket.localPort, headers: req.headers });
+  if (!verdict.ok) {
+    socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+    socket.destroy();
+    return;
+  }
   const url = new URL(req.url, "http://localhost");
   if (url.pathname === "/control") {
     const session = url.searchParams.get("session");
@@ -451,7 +505,7 @@ server.on("error", (e) => {
       `\n[fleetview] port ${PORT} is already in use — FleetView is probably already\n` +
         `running (e.g. the login auto-start service). Don't run two at once:\n` +
         `  • use the one that's up, or stop auto-start: npm run service:uninstall\n` +
-        `  • or pick another port: FLEET_PORT=4281 npm start\n`
+        `  • or pick another port: FLEET_PORT=4281 npm start (remote: FLEET_SERVE_PORT)\n`
     );
     process.exit(1);
   }
@@ -466,3 +520,26 @@ server.listen(PORT, HOST, () => {
     );
   }
 });
+
+// Remote access. Refuses to start without an RP ID rather than falling back to
+// a weaker one: a passkey bound to the wrong origin is worse than no remote
+// access, because it looks like it works.
+if (RP_ID) {
+  const serveServer = createServer(app);
+  serveServer.on("upgrade", (req, socket, head) => server.emit("upgrade", req, socket, head));
+  serveServer.on("error", (e) => {
+    console.error(`[fleetview] remote listener failed on ${SERVE_PORT}: ${e.code || e.message}`);
+  });
+  serveServer.listen(SERVE_PORT, "127.0.0.1", () => {
+    console.log(`  ▦ remote → https://${RP_ID}  (tailscale serve → 127.0.0.1:${SERVE_PORT})`);
+    if (!authStore.isEnrolled()) {
+      // Enrollment CANNOT happen at localhost: a passkey is bound to the domain
+      // of the page that created it, so it must be created at the ts.net origin.
+      // The window that permits it is opened from localhost — hence both URLs.
+      console.log(`    no passkey yet — open enrollment at http://localhost:${PORT},`);
+      console.log(`    then visit https://${RP_ID} to add it.`);
+    }
+  });
+} else {
+  console.log("  ▦ remote access off — Tailscale not detected (npm run doctor).");
+}

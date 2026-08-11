@@ -1240,9 +1240,13 @@ git commit -m "docs(auth): tailscale prerequisite, doctor check, remote-access i
 
 **Files:**
 - Create: `client/src/auth.ts`
+- Create: `client/src/settings.ts` — host-only panel (enrollment window + allowed logins)
 - Modify: `client/src/main.ts` — the boot block at the end of the file (currently `resolveSession().then(...)`)
-- Modify: `client/index.html` — add the auth overlay element
-- Modify: `client/src/styles.css` — auth overlay styles
+- Modify: `client/index.html` — auth overlay + settings panel markup
+- Modify: `client/src/styles.css` — auth overlay and settings panel styles
+- Modify: `server/auth-routes.js` — `/auth/logins` GET/POST/DELETE, host-only
+- Modify: `server/auth-store.js` — add `removeLogin(login)`
+- Modify: `server/index.js` — add the new auth paths to `AUTH_ROUTES`
 
 **Interfaces:**
 - Consumes: the `/auth/*` routes from Task 4.
@@ -1274,7 +1278,10 @@ type Status = {
   authenticated: boolean;
   enrolled: boolean;
   login: string | null;
+  /** true when this request arrived on the local (4280) listener */
   canEnroll: boolean;
+  /** true while an enrollment window is open */
+  enrollOpen: boolean;
 };
 
 const gateEl = document.getElementById("authgate") as HTMLElement;
@@ -1300,6 +1307,13 @@ async function enroll() {
   const options = await post("/auth/register/options");
   const attestation = await startRegistration({ optionsJSON: options });
   await post("/auth/register/verify", attestation);
+}
+
+export async function openEnrollment() {
+  return post("/auth/enroll/open");
+}
+export async function closeEnrollment() {
+  return post("/auth/enroll/close");
 }
 
 async function signIn() {
@@ -1331,17 +1345,29 @@ function show(message: string, label: string, action: () => Promise<void>) {
  */
 export async function ensureAuthenticated(): Promise<boolean> {
   const status = await authStatus();
-  if (status.authenticated) return true;
 
+  // The local listener is never gated, so the overlay must never appear there —
+  // otherwise `npm run go` at the desk would demand a passkey it cannot create.
+  if (status.canEnroll || status.authenticated) return true;
+
+  // Remote origin from here down. This is the only origin where a passkey can
+  // be created, because a passkey is bound to the domain that created it.
+  if (status.enrollOpen) {
+    show(
+      status.enrolled
+        ? "Enrollment is open — add this device's passkey."
+        : "Enrollment is open — create your passkey.",
+      "Add passkey",
+      enroll
+    );
+    return false;
+  }
   if (!status.enrolled) {
-    if (status.canEnroll) {
-      show("Set up a passkey to reach these terminals remotely.", "Enroll passkey", enroll);
-    } else {
-      msgEl.textContent =
-        "No passkey enrolled. Open FleetView on the host machine at localhost:4280 to set one up.";
-      btnEl.hidden = true;
-      gateEl.hidden = false;
-    }
+    msgEl.textContent =
+      "No passkey yet. On the Mac, open FleetView at localhost:4280 and turn on " +
+      "“Allow a new passkey”, then reload this page.";
+    btnEl.hidden = true;
+    gateEl.hidden = false;
     return false;
   }
   show("Unlock to reach your terminals.", "Unlock", signIn);
@@ -1441,6 +1467,44 @@ Append to `client/src/styles.css`:
   cursor: default;
 }
 ```
+
+- [ ] **Step 4b: Host-only settings panel (enrollment window + allowed logins)**
+
+This is the control surface for the two things that must only be changeable while sitting at the Mac. It is rendered **only when `status.canEnroll` is true** — i.e. only on the local listener.
+
+First, the server side. Add to `server/auth-routes.js`, alongside the existing enroll routes and guarded by the same `isLocal` check:
+
+```js
+  router.get("/auth/logins", (req, res) => {
+    if (!isLocal(req)) return res.status(403).json({ error: "host only" });
+    res.json({ logins: store.allowedLogins() });
+  });
+
+  router.post("/auth/logins", (req, res) => {
+    if (!isLocal(req)) return res.status(403).json({ error: "host only" });
+    const login = String(req.body?.login || "").trim().toLowerCase();
+    if (!login) return res.status(400).json({ error: "empty login" });
+    store.allowLogin(login);
+    res.json({ logins: store.allowedLogins() });
+  });
+
+  router.delete("/auth/logins/:login", (req, res) => {
+    if (!isLocal(req)) return res.status(403).json({ error: "host only" });
+    store.removeLogin(String(req.params.login || "").toLowerCase());
+    res.json({ logins: store.allowedLogins() });
+  });
+```
+
+`removeLogin` does not exist yet — add it to `server/auth-store.js` beside `allowLogin`, following that method's shape (filter the list, `_save()`). Removing the last allowed login is permitted: an empty list means "no header check", which is the documented pre-enrollment state, not a lockout.
+
+Add the three new paths to `AUTH_ROUTES` in `server/index.js` — but note `/auth/logins/:login` is parameterised, so exact-membership matching will not cover it. Handle that explicitly rather than reverting to a prefix test: match `/auth/logins/` with a `startsWith` **only for the DELETE method**, and keep exact membership for everything else. Comment why.
+
+Then the client. Create `client/src/settings.ts` exporting `initSettings()`, which renders into a panel that is hidden unless `canEnroll`. It shows:
+- a toggle for the enrollment window, calling `openEnrollment()` / `closeEnrollment()` from `auth.ts`, displaying the remaining time while open (poll `/auth/status` every 15s while the panel is visible; stop polling when hidden);
+- the allowed-logins list with an add field and a remove control per row;
+- the current tailnet name, so the user can see which URL to visit.
+
+Wire `initSettings()` into the boot sequence in `client/src/main.ts`, after `ensureAuthenticated()` resolves true. Add the panel's markup to `client/index.html` and its styles to `client/src/styles.css`, matching the existing panel styling (see the `#picker` and `#tasks` patterns).
 
 - [ ] **Step 5: Typecheck and build**
 

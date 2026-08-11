@@ -88,8 +88,11 @@ Local-only tool: a Node server on `localhost` spawns the shells.
   `localhost` can never work remotely — the browser rejects the mismatched RP ID
   before any request is sent. Registration is therefore gated on a 10-minute
   window opened by `POST /auth/enroll/open`, which is reachable *only* on 4280.
-  The allowed-logins list is curated and must never self-grow from the identity
-  header. `npm run auth:reset` revokes every passkey and rotates the signing key.
+  The allowed-logins list is curated: it is written only during an open
+  enrollment window (recording the enrolling identity) and must never grow from
+  the identity header on the login path, or the "list" becomes whatever a
+  forgeable header claims. `npm run auth:reset` revokes every passkey and
+  rotates the signing key.
 - **Hooks:** `setup-hooks.js` merges three guarded hooks into `~/.claude/settings.json`
   on every server start: **Notification**→needs-you, **Stop**→done, **UserPromptSubmit**
   →pins the prompt. All no-op unless `$FLEET_PANE_ID` is set (i.e., inside a FleetView

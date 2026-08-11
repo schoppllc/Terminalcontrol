@@ -35,9 +35,12 @@
     "typecheck": "tsc --noEmit",
     "build": "vite build",
     "start": "node server/index.js",
-    "go": "npm run build && npm start"
+    "go": "npm run build && npm start",
+    "auth:reset": "node server/auth-reset.js"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "^13.3.0",
+    "@simplewebauthn/server": "^13.3.2",
     "@xterm/addon-unicode11": "^0.8.0",
     "express": "^4.21.2",
     "node-pty": "^1.0.0",

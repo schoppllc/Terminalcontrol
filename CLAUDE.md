@@ -80,7 +80,16 @@ Local-only tool: a Node server on `localhost` spawns the shells.
   loopback, so a local process could forge `Tailscale-User-Login`. The identity
   header is a label only; the signed cookie is the sole authority. The
   `upgrade` handler must apply the same gate — `/term?pane=` is the terminal.
-  Enroll at the host on 4280; `npm run auth:reset` revokes everything.
+  The SPA shell and `/assets/*` are served BEFORE the gate on both listeners: the
+  remote origin must be able to load the bundle that runs the ceremony, or login
+  is impossible. Everything else stays gated.
+- **Enrollment is over `https://<device>.<tailnet>.ts.net`, never `localhost`.** A
+  passkey is bound to the domain of the page that created it, so one made at
+  `localhost` can never work remotely — the browser rejects the mismatched RP ID
+  before any request is sent. Registration is therefore gated on a 10-minute
+  window opened by `POST /auth/enroll/open`, which is reachable *only* on 4280.
+  The allowed-logins list is curated and must never self-grow from the identity
+  header. `npm run auth:reset` revokes every passkey and rotates the signing key.
 - **Hooks:** `setup-hooks.js` merges three guarded hooks into `~/.claude/settings.json`
   on every server start: **Notification**→needs-you, **Stop**→done, **UserPromptSubmit**
   →pins the prompt. All no-op unless `$FLEET_PANE_ID` is set (i.e., inside a FleetView

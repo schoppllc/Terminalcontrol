@@ -1495,7 +1495,9 @@ First, the server side. Add to `server/auth-routes.js`, alongside the existing e
   });
 ```
 
-`removeLogin` does not exist yet — add it to `server/auth-store.js` beside `allowLogin`, following that method's shape (filter the list, `_save()`). Removing the last allowed login is permitted: an empty list means "no header check", which is the documented pre-enrollment state, not a lockout.
+`removeLogin` does not exist yet — add it to `server/auth-store.js` beside `allowLogin`, following that method's shape (filter the list, `_save()`).
+
+**Removing the last allowed login requires a change to `gate()` first.** `loginHeaderForbidden` treats an empty list as "no restriction", but `gate()` calls `isAllowed()`, and `[].includes(x)` is always false — so an empty list currently rejects every authenticated request, producing an endless "Unlock" loop that only a trip to the Mac can fix. Reconcile them: `gate()` must reject on identity only when the list is **non-empty** and the session's login is absent from it. An empty list passes, because the passkey signature is the authoritative gate and an empty list simply means identity filtering is off. Add a client-side confirmation before removing the final entry, since doing so silently disables that filtering.
 
 Add the three new paths to `AUTH_ROUTES` in `server/index.js` — but note `/auth/logins/:login` is parameterised, so exact-membership matching will not cover it. Handle that explicitly rather than reverting to a prefix test: match `/auth/logins/` with a `startsWith` **only for the DELETE method**, and keep exact membership for everything else. Comment why.
 

@@ -89,9 +89,11 @@ export class AuthStore {
     }
   }
 
-  // Removing the last allowed login is permitted: an empty list means "no
-  // header check" (the documented pre-enrollment state), not a lockout. An
-  // absent/empty login, or one not on the list, is a silent no-op — never
+  // Removing the last allowed login is permitted: an empty list means "not
+  // narrowed" everywhere it's consulted — both the request gate (see the
+  // empty-list handling in auth-gate.js's gate()) and loginHeaderForbidden in
+  // auth-routes.js already treat it that way — never "nobody is allowed."
+  // An absent/empty login, or one not on the list, is a silent no-op — never
   // throws, never touches the file.
   removeLogin(login) {
     const l = String(login || "").toLowerCase();

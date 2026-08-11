@@ -1,6 +1,6 @@
 import { startRegistration, startAuthentication } from "@simplewebauthn/browser";
 
-type Status = {
+export type Status = {
   authenticated: boolean;
   enrolled: boolean;
   login: string | null;
@@ -26,7 +26,9 @@ export async function authStatus(): Promise<Status> {
   return res.json();
 }
 
-async function post(path: string, body?: unknown) {
+// Exported so settings.ts can reuse it for its own POSTs (e.g. adding a
+// login) instead of duplicating the res.ok-checking fetch wrapper.
+export async function post(path: string, body?: unknown) {
   const res = await fetch(path, {
     method: "POST",
     headers: body ? { "content-type": "application/json" } : {},
@@ -75,9 +77,14 @@ function show(message: string, label: string, action: () => Promise<void>) {
 /**
  * Resolves true when the app may boot. On localhost the server never gates, so
  * this returns immediately and the overlay is never seen.
+ *
+ * Accepts an already-fetched status so the boot sequence (main.ts) can fetch
+ * `/auth/status` once and share it with initSettings() rather than each
+ * doubling the round-trip; omit it to fetch fresh (e.g. if ever called on its
+ * own).
  */
-export async function ensureAuthenticated(): Promise<boolean> {
-  const status = await authStatus();
+export async function ensureAuthenticated(prefetched?: Status): Promise<boolean> {
+  const status = prefetched ?? (await authStatus());
 
   // The local listener is never gated, so the overlay must never appear there —
   // otherwise `npm run go` at the desk would demand a passkey it cannot create.

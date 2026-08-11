@@ -27,6 +27,18 @@ export function parseCookies(header) {
  * Tailscale's identity headers are deliberately NOT consulted here. Serve
  * strips them from inbound traffic, but any process on this machine can connect
  * to the serve port and invent them; only the signed cookie is authoritative.
+ *
+ * Identity filtering (the allow list) only NARROWS who a valid passkey session
+ * lets in — it can never be the sole gate. An EMPTY list means "not narrowed":
+ * every valid session passes, exactly as if nobody had ever set up a list at
+ * all. This matches `loginHeaderForbidden` in auth-routes.js, which already
+ * treats an empty list the same way. Do NOT read an empty list as "nobody is
+ * allowed" — `store.isAllowed()` alone can't express this (`[].includes(x)` is
+ * always false), so check `allowedLogins().length` explicitly before
+ * consulting it. The settings panel can drive the list to empty (removing the
+ * last login) with the credential still enrolled, so this is reachable, not
+ * theoretical: getting it wrong locks out every session until the allow list
+ * gains an entry again, with no way to fix it except returning to the host.
  */
 export function makeGate({ store, servePort }) {
   return function gate({ localPort, headers }) {
@@ -39,7 +51,10 @@ export function makeGate({ store, servePort }) {
     const raw = parseCookies(headers?.cookie)[SESSION_COOKIE];
     const claims = raw ? store.verifySession(raw) : null;
     if (!claims) return { ok: false, reason: "unauthenticated" };
-    if (!store.isAllowed(claims.login)) return { ok: false, reason: "forbidden-login" };
+    const allowed = store.allowedLogins();
+    if (allowed.length > 0 && !allowed.includes(claims.login)) {
+      return { ok: false, reason: "forbidden-login" };
+    }
     return { ok: true, login: claims.login };
   };
 }

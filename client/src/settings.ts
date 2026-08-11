@@ -6,9 +6,9 @@
 // cosmetically: the markup stays `hidden` in the DOM until that check passes.
 //
 // Deliberately imports only the ceremony-adjacent helpers from auth.ts
-// (authStatus, openEnrollment, closeEnrollment) — never the WebAuthn
+// (authStatus, post, openEnrollment, closeEnrollment) — never the WebAuthn
 // ceremony internals themselves.
-import { authStatus, openEnrollment, closeEnrollment } from "./auth";
+import { authStatus, openEnrollment, closeEnrollment, post, type Status } from "./auth";
 
 const POLL_MS = 15000;
 
@@ -20,9 +20,14 @@ let loginsEl: HTMLElement;
 let loginInput: HTMLInputElement;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let busy = false; // guards overlapping enroll-toggle / add / remove requests
+let currentLogins: string[] = []; // last-known list, for the last-login confirm below
 
-export async function initSettings() {
-  const status = await authStatus();
+/**
+ * @param status an already-fetched /auth/status (main.ts fetches it once for
+ * both this and ensureAuthenticated() — fetching it again here would double
+ * the round-trip on every boot).
+ */
+export async function initSettings(status: Status) {
   if (!status.canEnroll) return; // never reachable off the local listener
 
   const openBtn = document.getElementById("settingsBtn") as HTMLButtonElement;
@@ -70,7 +75,7 @@ async function refresh() {
   renderEnroll(status);
 }
 
-function renderEnroll(status: Awaited<ReturnType<typeof authStatus>>) {
+function renderEnroll(status: Status) {
   if (status.enrollOpen) {
     const remaining = status.enrollExpiresAt ? status.enrollExpiresAt - Date.now() : 0;
     const mins = Math.max(0, Math.ceil(remaining / 60000));
@@ -104,11 +109,18 @@ async function toggleEnroll() {
 
 async function loadLogins() {
   const res = await fetch("/auth/logins");
+  // A non-2xx here (e.g. this ever ran off the local listener) must not
+  // clobber the panel with an empty list — leave it as last-rendered.
+  if (!res.ok) {
+    console.warn(`[fleetview] GET /auth/logins failed: ${res.status}`);
+    return;
+  }
   const { logins } = await res.json();
   renderLogins(logins || []);
 }
 
 function renderLogins(logins: string[]) {
+  currentLogins = logins;
   loginsEl.replaceChildren();
   if (!logins.length) {
     const empty = document.createElement("div");
@@ -139,14 +151,13 @@ async function addLogin() {
   if (!login || busy) return;
   busy = true;
   try {
-    const res = await fetch("/auth/logins", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ login }),
-    });
-    const { logins } = await res.json();
+    // post() throws on a non-2xx, so a failure here leaves the rendered list
+    // untouched instead of being clobbered with an empty one.
+    const { logins } = await post("/auth/logins", { login });
     renderLogins(logins || []);
     loginInput.value = "";
+  } catch (e) {
+    console.warn(`[fleetview] POST /auth/logins failed: ${e}`);
   } finally {
     busy = false;
   }
@@ -154,9 +165,23 @@ async function addLogin() {
 
 async function removeLogin(login: string) {
   if (busy) return;
+  // Removing the last login silently disables identity filtering — the
+  // passkey remains the actual gate, but anyone on the tailnet with an
+  // enrolled credential could then connect. Client-side confirmation only;
+  // the server intentionally does not block this (see auth-gate.js).
+  if (currentLogins.length === 1 && currentLogins[0] === login) {
+    const ok = confirm(
+      "Remove the last allowed login? Anyone on your tailnet with an enrolled passkey will be able to connect."
+    );
+    if (!ok) return;
+  }
   busy = true;
   try {
     const res = await fetch(`/auth/logins/${encodeURIComponent(login)}`, { method: "DELETE" });
+    if (!res.ok) {
+      console.warn(`[fleetview] DELETE /auth/logins/${login} failed: ${res.status}`);
+      return;
+    }
     const { logins } = await res.json();
     renderLogins(logins || []);
   } finally {

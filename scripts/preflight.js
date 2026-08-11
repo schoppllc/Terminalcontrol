@@ -59,6 +59,22 @@ const DEPS = [
     why: "windows can't run `claude` (plain shells still work)",
     installCmd: "npm install -g @anthropic-ai/claude-code",
   },
+  {
+    bin: "tailscale",
+    pkg: null,
+    level: "remote-access",
+    // Unlike the deps above, this one is OPTIONAL: FleetView is fully usable
+    // locally without it. It only gates `tailscale serve` (see CLAUDE.md
+    // "Remote access" invariant) — never treat it as a broken install.
+    optional: true,
+    why: "remote access over the tailnet is off (local FleetView is unaffected)",
+    // Not a distro-package install on Linux, so it can't use pkgManager()'s
+    // `apt/dnf/... install tailscale` — Tailscale ships its own installer.
+    installCmd:
+      process.platform === "darwin"
+        ? "brew install tailscale"
+        : "curl -fsSL https://tailscale.com/install.sh | sh",
+  },
 ];
 
 export function checkDeps() {
@@ -76,23 +92,45 @@ export function checkDeps() {
   });
 }
 
-const ICON = { durability: "⚠", alerts: "•", agents: "•" };
+const ICON = { durability: "⚠", alerts: "•", agents: "•", "remote-access": "•" };
 
-// Print missing-dependency warnings. quietIfOk → say nothing when all present
-// (used at server start so a healthy boot stays clean).
+// Print missing-dependency warnings. quietIfOk → say nothing when all required
+// deps are present (used at server start so a healthy boot stays clean).
+//
+// Required vs. optional: a missing required dep (tmux/curl/claude) is a real
+// degradation and always gets the loud banner, quietIfOk or not — that's the
+// whole point of preflight. A missing OPTIONAL dep (tailscale) never earns
+// the banner; at most it gets one calm line, and only when quietIfOk is off.
 export function preflight({ quietIfOk = false } = {}) {
   const results = checkDeps();
   const missing = results.filter((r) => !r.present);
-  if (missing.length === 0) {
-    if (!quietIfOk) console.log("[fleetview] preflight ✓  tmux, curl, claude all found.");
+  const missingRequired = missing.filter((r) => !r.optional);
+
+  if (missingRequired.length === 0) {
+    if (!quietIfOk) {
+      const requiredNames = results.filter((r) => !r.optional).map((r) => r.bin).join(", ");
+      console.log(`[fleetview] preflight ✓  ${requiredNames} all found.`);
+      // Optional deps get their own line either way — present, so the
+      // feature they unlock is confirmed available; or absent, with the fix,
+      // but never folded into the "missing dependencies" banner above.
+      for (const o of results.filter((r) => r.optional)) {
+        if (o.present) {
+          console.log(`[fleetview] optional: ${o.bin} found ✓.`);
+        } else {
+          console.log(`[fleetview] optional: ${o.bin} not found — ${o.why}.`);
+          console.log(`   Install: ${o.fix}`);
+        }
+      }
+    }
     return results;
   }
+
   const bar = "─".repeat(66);
   console.warn("\n" + bar);
   console.warn("  FleetView preflight — missing dependencies:");
   console.warn(bar);
   for (const m of missing) {
-    console.warn(`${ICON[m.level] || "•"}  ${m.bin} not found — ${m.why}.`);
+    console.warn(`${ICON[m.level] || "•"}  ${m.bin} not found${m.optional ? " (optional)" : ""} — ${m.why}.`);
     console.warn(`   Fix:  ${m.fix}${m.bin === "tmux" ? "   (then restart FleetView)" : ""}`);
   }
   console.warn(bar + "\n");

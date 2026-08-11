@@ -13,14 +13,18 @@ Local-only tool: a Node server on `localhost` spawns the shells.
 - **curl** — the Claude Code hooks use it to phone home. Usually preinstalled.
 - **`claude`** (Claude Code CLI) — for the per-box agents (untick "run claude" for a
   plain shell).
+- **Tailscale** — *optional*, only needed for remote access (see "Remote access"
+  invariant below). Local FleetView is unaffected without it.
+  Install: `brew install tailscale` / `curl -fsSL https://tailscale.com/install.sh | sh`.
 - macOS or Linux. `$SHELL` should be set (falls back to `/bin/zsh`; see
   `server/pty-manager.js`).
 
 ## Run / build / test
 - `npm install` — installs deps; a postinstall (`scripts/fix-pty-helper.js`) chmods
   the node-pty spawn helper.
-- `npm run doctor` — preflight: checks tmux/curl/claude, prints the exact per-platform
-  install command, and can install tmux (interactive, or `FLEET_AUTO_INSTALL=1`).
+- `npm run doctor` — preflight: checks tmux/curl/claude (required) and tailscale
+  (optional, for remote access), prints the exact per-platform install command, and
+  can install tmux (interactive, or `FLEET_AUTO_INSTALL=1`).
   `scripts/preflight.js` also exports `preflight()`, which `server/index.js` calls
   FIRST at startup (warn-only) so missing-dep warnings are the most prominent output.
 - `npm run go` — build client + start server (this also **restarts** it). Re-runs
@@ -69,6 +73,14 @@ Local-only tool: a Node server on `localhost` spawns the shells.
 - **Security:** the server runs shells with **no auth** → reaching the port = RCE.
   It binds `127.0.0.1` by default. `FLEET_HOST` opts into wider binding (warns).
   Never expose it publicly; front remote access with a tunnel/VPN (SSH, Tailscale).
+- **Remote access:** `tailscale serve` proxies the tailnet to `127.0.0.1:4290`
+  (`FLEET_SERVE_PORT`) — a listener separate from 4280. Requests arriving on it
+  ALWAYS require a passkey session cookie; 4280 stays unauthenticated for local
+  use. Provenance is `req.socket.localPort`, never a header: serve proxies from
+  loopback, so a local process could forge `Tailscale-User-Login`. The identity
+  header is a label only; the signed cookie is the sole authority. The
+  `upgrade` handler must apply the same gate — `/term?pane=` is the terminal.
+  Enroll at the host on 4280; `npm run auth:reset` revokes everything.
 - **Hooks:** `setup-hooks.js` merges three guarded hooks into `~/.claude/settings.json`
   on every server start: **Notification**→needs-you, **Stop**→done, **UserPromptSubmit**
   →pins the prompt. All no-op unless `$FLEET_PANE_ID` is set (i.e., inside a FleetView

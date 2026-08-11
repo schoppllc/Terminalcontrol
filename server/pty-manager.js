@@ -2,7 +2,7 @@ import * as pty from "node-pty";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import os from "node:os";
-import { join } from "node:path";
+import { join, basename } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 
@@ -179,6 +179,7 @@ export class PtyManager extends EventEmitter {
       lastInput: p.lastInput || "",
       color: p.color || "",
       name: p.name || "",
+      layout: p.layout || null,
       createdAt: p.createdAt,
       sock: p.sock ?? null,
       dormant,
@@ -213,6 +214,9 @@ export class PtyManager extends EventEmitter {
       lastInput: m.lastInput || "",
       color: m.color || "",
       name: m.name || "",
+      // Which saved layout this pane came from, if any. Labels the workspace in
+      // the recovery picker; pre-upgrade entries simply have none.
+      layout: m.layout || null,
       createdAt: m.createdAt || Date.now(),
       sessionAlive: false,
       _intentional: false,
@@ -341,7 +345,7 @@ export class PtyManager extends EventEmitter {
     }, 350);
   }
 
-  create({ cwd, cmd, session } = {}) {
+  create({ cwd, cmd, session, layout } = {}) {
     const id = randomUUID().slice(0, 8);
     const home = os.homedir();
     const dir = cwd && String(cwd).trim() ? String(cwd).replace(/^~/, home) : home;
@@ -361,6 +365,7 @@ export class PtyManager extends EventEmitter {
       lastInput: "",
       color: "",
       name: "",
+      layout: layout || null,
       createdAt: Date.now(),
       sock: this.sock, // new sessions always live on the stable socket
       sessionAlive: false,
@@ -609,6 +614,52 @@ export class PtyManager extends EventEmitter {
       .filter((p) => session === undefined || p.session === session)
       .sort((a, b) => a.order - b.order)
       .map((p) => this._dormantInfo(p));
+  }
+
+  /**
+   * One row per workspace, for the recovery picker.
+   *
+   * A "workspace" is just the set of panes sharing a `session` id. That id
+   * lives in the browser's sessionStorage, which dies with the tab — so after a
+   * browser restart the terminals are all still here but no window knows the id
+   * anymore. This is how a fresh window finds them again.
+   *
+   * Panes with no session (session === null) belong to no window and can't be
+   * reattached to, so they're skipped. Newest workspace first.
+   */
+  workspaces() {
+    const bySession = new Map();
+    const push = (p, dormant) => {
+      if (!p.session) return;
+      let entries = bySession.get(p.session);
+      if (!entries) bySession.set(p.session, (entries = []));
+      entries.push({ p, dormant });
+    };
+    for (const p of this.panes.values()) push(p, false);
+    for (const p of this.dormant.values()) push(p, true);
+
+    const rows = [];
+    for (const [session, entries] of bySession) {
+      // Newest pane first: the folder list and the layout label should describe
+      // what the workspace looks like now, not what it started out as.
+      entries.sort((a, b) => (b.p.createdAt || 0) - (a.p.createdAt || 0));
+
+      const folders = [];
+      for (const { p } of entries) {
+        const f = basename(p.cwd || "") || p.cwd || "";
+        if (f && !folders.includes(f)) folders.push(f);
+      }
+
+      rows.push({
+        session,
+        live: entries.filter((e) => !e.dormant).length,
+        dormant: entries.filter((e) => e.dormant).length,
+        folders,
+        lastActive: entries.reduce((max, e) => Math.max(max, e.p.createdAt || 0), 0),
+        layout: entries.find((e) => e.p.layout)?.p.layout || null,
+      });
+    }
+    return rows.sort((a, b) => b.lastActive - a.lastActive);
   }
 }
 

@@ -76,6 +76,14 @@ Local-only tool: a Node server on `localhost` spawns the shells.
 - **WebSockets:** `/term?pane=` (per box, reconnects after sleep) and `/control?session=`
   (per browser window; grid events + initial panes/dormant/tasks snapshot).
 - **Tasks** are one global tree in `tasks.json`, broadcast to ALL windows on change.
+- **Workspaces:** a workspace = the panes sharing a `session` id. That id lives in
+  the window's `sessionStorage`, which dies with the tab — so terminals can outlive
+  any window pointing at them. Two recoveries: `localStorage["fleet-last-session"]`
+  auto-reclaims the workspace on the next load, but ONLY if `GET /api/workspaces`
+  reports it `claimed: false` (another live `/control` socket holds it) — otherwise a
+  second window would fight the first over the same grid. Anything not auto-reclaimed
+  is listed by the in-grid picker (`#wsempty`), shown only while the window is empty.
+  `reflow()` must therefore size columns off `.cell` children, not all of `#grid`'s.
 
 ## Gotchas
 - `index.js` hardcodes `sessions.json`/`layouts.json`/`tasks.json` under repo ROOT.

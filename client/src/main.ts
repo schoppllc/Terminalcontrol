@@ -16,14 +16,56 @@ const layoutSel = document.getElementById("layoutSel") as HTMLSelectElement;
 // This browser window's workspace id. sessionStorage is per-window and survives
 // refresh, so a refresh reconnects to the same terminals but a NEW window starts
 // its own empty workspace — letting different windows hold different layouts.
-const SESSION = (() => {
-  let s = sessionStorage.getItem("fleet-session");
-  if (!s) {
-    s = (crypto.randomUUID?.() || String(Math.random()).slice(2)) as string;
-    sessionStorage.setItem("fleet-session", s);
+//
+// But sessionStorage dies with the tab, so a browser restart would strand every
+// terminal under an id nobody remembers. localStorage keeps a breadcrumb to the
+// last workspace this window held, and resolveSession() reclaims it when no
+// other window is holding it. Anything not reclaimed automatically is still
+// offered by the workspace picker (renderWorkspaces).
+//
+// Resolved during boot, before anything reads it — every use is inside a
+// function that boot calls afterwards.
+let SESSION = "";
+const LAST_SESSION_KEY = "fleet-last-session";
+
+type Workspace = {
+  session: string;
+  live: number;
+  dormant: number;
+  folders: string[];
+  lastActive: number;
+  layout: string | null;
+  claimed: boolean;
+};
+
+async function loadWorkspaces(): Promise<Workspace[]> {
+  try {
+    return await (await fetch("/api/workspaces")).json();
+  } catch {
+    return [];
   }
-  return s;
-})();
+}
+
+function useSession(id: string) {
+  SESSION = id;
+  sessionStorage.setItem("fleet-session", id);
+  localStorage.setItem(LAST_SESSION_KEY, id);
+}
+
+async function resolveSession() {
+  const existing = sessionStorage.getItem("fleet-session");
+  if (existing) return useSession(existing); // plain refresh — same window, same grid
+
+  // New tab. If the workspace we last held is still around and no other window
+  // is driving it, take it back; two windows on one workspace would fight over
+  // the grid, so a claimed one is left alone (the picker still lists it).
+  const last = localStorage.getItem(LAST_SESSION_KEY);
+  if (last) {
+    const w = (await loadWorkspaces()).find((x) => x.session === last);
+    if (w && !w.claimed && w.live + w.dormant > 0) return useSession(last);
+  }
+  useSession((crypto.randomUUID?.() || String(Math.random()).slice(2)) as string);
+}
 
 const currentEl = document.getElementById("current")!;
 
@@ -99,6 +141,7 @@ function addTerm(info: PaneInfo): Term {
   grid.append(t.cell);
   enableDrag(t);
   reflow();
+  renderWorkspaces(); // grid is no longer empty — hide the picker
   if (info.attention?.waiting) enqueue(info.id, info.attention.kind || "question");
   if (info.followUp) setFlagged(info.id, true);
   return t;
@@ -116,6 +159,7 @@ function removeTerm(id: string) {
   dequeue(id);
   renderTray();
   reflow();
+  renderWorkspaces(); // if that was the last one, offer the workspaces again
 }
 
 async function closeTerm(id: string) {
@@ -126,7 +170,9 @@ async function closeTerm(id: string) {
 // Square-ish auto grid based on how many cells are actually in the grid
 // (minimized ones are pulled out, so they don't count).
 function reflow() {
-  const n = Math.max(grid.children.length, 1);
+  // Count cells, not children: the grid also hosts the workspace picker, which
+  // must not be mistaken for a terminal when sizing the columns.
+  const n = Math.max(grid.querySelectorAll(":scope > .cell").length, 1);
   const cols = Math.ceil(Math.sqrt(n));
   grid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
   for (const t of terms.values()) if (!minimized.has(t.id)) t.refit();
@@ -508,6 +554,101 @@ function renderRecovery() {
     all.textContent = `Recover all (${dormant.size})`;
     all.onclick = () => respawnAll();
     recoveryEl.append(all);
+  }
+}
+
+// ---- Workspace picker (shown while this window is empty) --------------
+// A workspace is the set of terminals sharing a session id. That id lives in
+// sessionStorage, so closing a tab or restarting the browser can leave a
+// perfectly good set of terminals with no window pointing at them. While this
+// window has no terminals we list those workspaces so one can be reclaimed.
+// (Only while empty: adopting into a populated grid would need merge/set-aside
+// rules that aren't worth the complexity — open a fresh window instead.)
+const wsEmptyEl = document.getElementById("wsempty")!;
+
+function whenLabel(ts: number): string {
+  const d = new Date(ts);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    : d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function workspaceTitle(w: Workspace): string {
+  const parts = [`${w.live} terminal${w.live === 1 ? "" : "s"}`];
+  if (w.dormant) parts.push(`${w.dormant} set aside`);
+  const counts = parts.join(" · ");
+  return w.layout ? `${w.layout} — ${counts}` : counts;
+}
+
+function foldersLabel(folders: string[]): string {
+  const shown = folders.slice(0, 3).join(" · ");
+  const rest = folders.length - 3;
+  return rest > 0 ? `${shown} +${rest} more` : shown;
+}
+
+async function adoptWorkspace(w: Workspace) {
+  if (w.claimed) return;
+  useSession(w.session);
+  // The recovery chips on screen belong to the workspace we're leaving; the
+  // reconnect below brings back the adopted workspace's own dormant panes.
+  dormant.clear();
+  renderRecovery();
+  setCurrentLayout(w.layout);
+  reconnectControl(); // server answers with a full panes/dormant snapshot
+  await renderWorkspaces();
+}
+
+async function renderWorkspaces() {
+  if (terms.size > 0) {
+    wsEmptyEl.hidden = true;
+    wsEmptyEl.replaceChildren();
+    return;
+  }
+  const list = (await loadWorkspaces()).filter(
+    (w) => w.session !== SESSION && w.live + w.dormant > 0
+  );
+  if (terms.size > 0) return; // the grid filled while we were fetching
+
+  wsEmptyEl.replaceChildren();
+  wsEmptyEl.hidden = list.length === 0;
+  if (!list.length) return;
+
+  const head = document.createElement("div");
+  head.className = "wshead";
+  head.textContent = "Pick up where you left off";
+  wsEmptyEl.append(head);
+
+  for (const w of list) {
+    const card = document.createElement("div");
+    card.className = "wscard" + (w.claimed ? " claimed" : "");
+
+    const row = document.createElement("div");
+    row.className = "wsrow";
+    const title = document.createElement("span");
+    title.className = "wstitle";
+    title.textContent = workspaceTitle(w);
+    const when = document.createElement("span");
+    when.className = "wswhen";
+    when.textContent = whenLabel(w.lastActive);
+    row.append(title, when);
+
+    const folders = document.createElement("div");
+    folders.className = "wsfolders";
+    folders.textContent = foldersLabel(w.folders);
+    card.append(row, folders);
+
+    if (w.claimed) {
+      // Listed but not takeable, so it's never a mystery where a grid went.
+      const note = document.createElement("div");
+      note.className = "wsnote";
+      note.textContent = "open in another window";
+      card.append(note);
+      card.title = "Another window has this workspace open";
+    } else {
+      card.title = "Click to open these terminals in this window";
+      card.onclick = () => adoptWorkspace(w);
+    }
+    wsEmptyEl.append(card);
   }
 }
 
@@ -972,9 +1113,16 @@ textBtn.addEventListener("click", () => {
 
 // ---- Boot -------------------------------------------------------------
 applyAppearance();
-connectControl();
-loadLayouts();
-loadPrefs();
-setCurrentLayout(currentLayout); // restore the indicator after a refresh
 renderQueue(); // draw the idle favicon / base title before any attention arrives
 initTasks(); // task-list sidebar (tree arrives via the control socket)
+
+// SESSION must be settled before anything talks to the server about panes: on a
+// fresh tab it may reclaim the workspace this window held before the browser
+// restarted, rather than minting a new (empty) one.
+resolveSession().then(() => {
+  connectControl();
+  loadLayouts();
+  loadPrefs();
+  setCurrentLayout(currentLayout); // restore the indicator after a refresh
+  renderWorkspaces(); // empty window? offer the workspaces nobody is holding
+});

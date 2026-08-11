@@ -42,7 +42,11 @@
       <div id="taskList" class="tasks-list"></div>
     </aside>
 
-    <main id="grid"></main>
+    <main id="grid">
+      <!-- Shown only while this window has no terminals: workspaces left behind
+           by a closed tab / restarted browser, so they can be reclaimed. -->
+      <div id="wsempty" hidden></div>
+    </main>
 
     <footer id="tray" hidden></footer>
 

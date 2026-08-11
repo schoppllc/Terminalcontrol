@@ -137,6 +137,17 @@ app.get("/api/panes", (req, res) => res.json(ptys.list(req.query.session)));
 // Claude session (true) or start a fresh shell in the same folder (false).
 app.get("/api/dormant", (req, res) => res.json(ptys.dormantList(req.query.session)));
 
+// Every workspace that still has terminals, so an empty window can reattach to
+// one it lost (a window's session id lives in sessionStorage and dies with the
+// tab). `claimed` = some window currently has that workspace open, in which case
+// the picker shows it but won't let you take it — two windows driving the same
+// terminals would fight over the grid.
+app.get("/api/workspaces", (_req, res) => {
+  const claimed = new Set();
+  for (const ws of controlClients) if (ws.fleetSession) claimed.add(ws.fleetSession);
+  res.json(ptys.workspaces().map((w) => ({ ...w, claimed: claimed.has(w.session) })));
+});
+
 app.post("/api/panes/:id/respawn", (req, res) => {
   const info = ptys.respawn(req.params.id);
   if (!info) return res.status(404).json({ error: "no such dormant pane" });
@@ -352,7 +363,7 @@ app.post("/api/layouts/:name/open", (req, res) => {
   const created = [];
   for (const slot of layout.slots || []) {
     const cmd = slot.cmd ?? layout.cmd ?? "claude";
-    const pane = ptys.create({ cwd: slot.cwd, cmd, session });
+    const pane = ptys.create({ cwd: slot.cwd, cmd, session, layout: layout.name });
     const info = ptys.info(pane.id);
     layouts.addRecent(info.cwd);
     created.push(info);

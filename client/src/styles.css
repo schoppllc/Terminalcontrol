@@ -206,6 +206,74 @@ body {
   padding: 1px 8px;
 }
 
+/* ---- Workspace picker (empty grid) ----
+   Same dashed-border language as the recovery chips above: both are "terminals
+   that exist but aren't on screen — click to bring them back". */
+#wsempty {
+  grid-column: 1 / -1;
+  align-self: center;
+  justify-self: center;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(440px, 100%);
+}
+.wshead {
+  font-size: 11px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.wscard {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--btn);
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  padding: 9px 11px;
+  cursor: pointer;
+}
+.wscard:hover {
+  border-color: var(--done);
+  border-style: solid;
+}
+.wscard.claimed {
+  cursor: default;
+  opacity: 0.5;
+}
+.wscard.claimed:hover {
+  border-color: var(--line);
+  border-style: dashed;
+}
+.wsrow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.wstitle {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.wswhen {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.wsfolders,
+.wsnote {
+  font-size: 11px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsnote {
+  font-style: italic;
+}
+
 /* ---- Task list sidebar ---- */
 #tasks {
   position: fixed;

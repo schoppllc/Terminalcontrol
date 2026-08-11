@@ -55,10 +55,10 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
   };
 
   // Same empty-allow-list semantics as gate() in auth-gate.js: a valid session
-  // is authenticated unless a NON-EMPTY allow list excludes it. `isAllowed()`
-  // can't express "empty list" (`[].includes(x)` is always false), so this
-  // checks allowedLogins().length directly — same fix, same reason as gate().
-  // Deliberately NOT store.isAllowed() here; see gate() for the full rationale.
+  // is authenticated unless a NON-EMPTY allow list excludes it. A bare
+  // `allowedLogins().includes(x)` can't express "empty list" (`[].includes(x)`
+  // is always false), so this checks allowedLogins().length directly — same
+  // fix, same reason as gate().
   const sessionAuthenticated = (claims) => {
     if (!claims) return false;
     const allowed = store.allowedLogins();
@@ -156,7 +156,7 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
       });
     } catch (err) {
       console.warn(`[fleetview] registration verification failed: ${err.message}`);
-      return res.status(400).json({ verified: false });
+      return res.status(400).json({ verified: false, error: err.message });
     }
     if (!verification.verified) return res.status(400).json({ verified: false });
     const { credential } = verification.registrationInfo;
@@ -171,6 +171,12 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
     // self-service one. No header, no addition (never invent "local" here).
     const login = String(req.headers["tailscale-user-login"] || "").toLowerCase();
     if (login) store.allowLogin(login);
+    // One open equals one enrollment: without this, the window stays open for
+    // the rest of its 10 minutes and a second device loading the ts.net URL in
+    // that time enrolls a permanent, invisible credential — there's no
+    // enrolled-credentials UI to notice it in later.
+    enrollExpiresAt = null;
+    console.log("[fleetview] enrollment closed automatically after a successful registration");
     res.json({ verified: true });
   });
 
@@ -214,7 +220,7 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
       });
     } catch (err) {
       console.warn(`[fleetview] authentication verification failed: ${err.message}`);
-      return res.status(401).json({ verified: false });
+      return res.status(401).json({ verified: false, error: err.message });
     }
     if (!verification.verified) return res.status(401).json({ verified: false });
 
@@ -235,6 +241,22 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
       path: "/",
     });
     res.json({ verified: true });
+  });
+
+  // Revocation for a lost/stolen device, called by server/auth-reset.js. Local
+  // listener only — same reasoning as the enrollment window: a stolen remote
+  // session must never be able to wipe its own trail. Acts on the IN-PROCESS
+  // store (not just its file) so a running server actually forgets the
+  // credential and every outstanding cookie stops verifying immediately; a
+  // reset that only rewrote the file would be silently undone by the next
+  // updateCounter/allowLogin, which re-saves the store's in-memory state
+  // wholesale over whatever auth-reset.js just wrote on disk.
+  router.post("/auth/reset", (req, res) => {
+    if (!isLocal(req)) return res.status(403).json({ error: "reset at the host" });
+    store.reset();
+    enrollExpiresAt = null; // a reset credential shouldn't leave a stale enrollment window open
+    console.log("[fleetview] passkeys cleared and sessions revoked via /auth/reset");
+    res.json({ ok: true });
   });
 
   router.post("/auth/logout", (_req, res) => {

@@ -34,7 +34,22 @@ export async function post(path: string, body?: unknown) {
     headers: body ? { "content-type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) throw new Error(String(res.status));
+  if (!res.ok) {
+    // server/auth-routes.js's catch blocks include `error` (err.message) in the
+    // JSON body precisely so this doesn't have to happen blind — a bare status
+    // code can't distinguish "RP ID mismatch" from "you cancelled the prompt"
+    // from "already registered", and this code has never run in a real
+    // browser, so that distinction is the difference between a five-minute
+    // and a two-hour debug.
+    let message = String(res.status);
+    try {
+      const data = await res.json();
+      if (data && typeof data.error === "string" && data.error) message = data.error;
+    } catch {
+      // body wasn't JSON (or was empty) — fall back to the status code above
+    }
+    throw new Error(message);
+  }
   return res.json();
 }
 
@@ -42,6 +57,12 @@ async function enroll() {
   const options = await post("/auth/register/options");
   const attestation = await startRegistration({ optionsJSON: options });
   await post("/auth/register/verify", attestation);
+  // Registering a credential does not itself mint a session. Without this,
+  // reloading after a successful registration lands back on
+  // {authenticated:false, enrolled:true, enrollOpen:true} — the same "add
+  // this device's passkey" screen — and pressing it again hits
+  // excludeCredentials and throws InvalidStateError. Log straight in.
+  await signIn();
 }
 
 export async function openEnrollment() {
@@ -57,6 +78,27 @@ async function signIn() {
   await post("/auth/login/verify", assertion);
 }
 
+// This device is already enrolled (globally — the store has a credential) but
+// has nothing to assert with: a genuinely new device loading the ts.net URL
+// during an open enrollment window. Falls through to registration within the
+// SAME click (same user-gesture chain WebAuthn requires), so "Unlock" quietly
+// does the right thing either way instead of the user having to know which
+// button applies to them.
+async function unlockOrEnroll(enrollOpen: boolean) {
+  try {
+    await signIn();
+  } catch (e) {
+    console.error("[fleetview] unlock failed", e);
+    if (!enrollOpen) throw e;
+    await enroll();
+  }
+}
+
+function errorText(e: unknown): string {
+  const m = e instanceof Error ? e.message : (e as { message?: unknown })?.message;
+  return typeof m === "string" && m ? m : String(e);
+}
+
 function show(message: string, label: string, action: () => Promise<void>) {
   msgEl.textContent = message;
   btnEl.textContent = label;
@@ -67,8 +109,13 @@ function show(message: string, label: string, action: () => Promise<void>) {
     try {
       await action();
       location.reload();
-    } catch {
-      msgEl.textContent = "That didn't work. Try again.";
+    } catch (e) {
+      // Every ceremony failure used to look identical ("That didn't work.").
+      // SecurityError (RP ID mismatch), NotAllowedError (cancel / insecure
+      // context), InvalidStateError (already registered), and a rejected HTTP
+      // call are all different bugs — log the real error and show its message.
+      console.error("[fleetview] auth action failed", e);
+      msgEl.textContent = `That didn't work — ${errorText(e)}`;
       btnEl.disabled = false;
     }
   };
@@ -92,24 +139,26 @@ export async function ensureAuthenticated(prefetched?: Status): Promise<boolean>
 
   // Remote origin from here down. This is the only origin where a passkey can
   // be created, because a passkey is bound to the domain that created it.
+  //
+  // Prefer Unlock whenever a credential exists anywhere (store-wide): the
+  // overwhelmingly common case is THIS device signing back in (expired
+  // session, browser restart), and checking enrollOpen first used to offer
+  // "Add passkey" even then — which walks straight into excludeCredentials
+  // throwing InvalidStateError for a device that already has the passkey.
+  // unlockOrEnroll() falls back to registration only if the assertion itself
+  // proves this device has nothing to unlock with.
+  if (status.enrolled) {
+    show("Unlock to reach your terminals.", "Unlock", () => unlockOrEnroll(status.enrollOpen));
+    return false;
+  }
   if (status.enrollOpen) {
-    show(
-      status.enrolled
-        ? "Enrollment is open — add this device's passkey."
-        : "Enrollment is open — create your passkey.",
-      "Add passkey",
-      enroll
-    );
+    show("Enrollment is open — create your passkey.", "Add passkey", enroll);
     return false;
   }
-  if (!status.enrolled) {
-    msgEl.textContent =
-      "No passkey yet. On the Mac, open FleetView at localhost:4280 and turn on " +
-      "“Allow a new passkey”, then reload this page.";
-    btnEl.hidden = true;
-    gateEl.hidden = false;
-    return false;
-  }
-  show("Unlock to reach your terminals.", "Unlock", signIn);
+  msgEl.textContent =
+    "No passkey yet. On the Mac, open FleetView at localhost:4280 and turn on " +
+    "“Allow a new passkey”, then reload this page.";
+  btnEl.hidden = true;
+  gateEl.hidden = false;
   return false;
 }

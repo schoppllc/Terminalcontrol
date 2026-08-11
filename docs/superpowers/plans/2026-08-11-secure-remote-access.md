@@ -67,7 +67,7 @@ Create `scripts/tmp-test-auth-store.mjs`:
 
 ```js
 import { AuthStore } from "../server/auth-store.js";
-import { mkdtempSync, statSync } from "node:fs";
+import { mkdtempSync, statSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -116,6 +116,20 @@ assert.equal(s.verifySession(forged), null, "re-signed payload swap rejected");
 const expired = s.mintSession("me@example.com", -1);
 assert.equal(s.verifySession(expired), null, "expired cookie rejected");
 
+// --- a corrupt store is set aside, never silently destroyed ---
+const cdir = mkdtempSync(join(tmpdir(), "fleet-corrupt-"));
+const cpath = join(cdir, "auth.json");
+writeFileSync(cpath, "{not json");
+const recovered = new AuthStore(cpath);
+assert.equal(readFileSync(`${cpath}.corrupt`, "utf8"), "{not json", "original bytes preserved");
+assert.equal(recovered.isEnrolled(), false, "recovered store starts fresh");
+assert.ok(recovered.verifySession(recovered.mintSession("x", 60_000)), "recovered store works");
+
+// --- a first run must NOT leave a .corrupt file behind ---
+const fresh = join(mkdtempSync(join(tmpdir(), "fleet-first-")), "auth.json");
+new AuthStore(fresh);
+assert.equal(existsSync(`${fresh}.corrupt`), false, "first run creates no .corrupt file");
+
 // --- reset revokes everything ---
 const live = s.mintSession("me@example.com", 60_000);
 s.reset();
@@ -136,7 +150,7 @@ Create `server/auth-store.js`:
 
 ```js
 import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 
 // Credentials + the session signing key for remote access.
@@ -152,13 +166,19 @@ export class AuthStore {
 
   _load() {
     let data = null;
+    let corrupt = false;
     if (existsSync(this.path)) {
       try {
         data = JSON.parse(readFileSync(this.path, "utf8"));
       } catch {
-        data = null; // corrupt file: start over rather than crash the server
+        // Starting over is right — a store we can't read can't authorize
+        // anyone. Destroying it silently is not: this file holds every
+        // enrolled passkey, so set the original aside and say so.
+        corrupt = true;
+        console.warn(`[fleetview] ${this.path} is unreadable — saved as .corrupt, starting fresh`);
       }
     }
+    if (corrupt) renameSync(this.path, `${this.path}.corrupt`);
     this.data = {
       key: data?.key || randomBytes(32).toString("base64url"),
       credentials: data?.credentials || [],
@@ -167,10 +187,13 @@ export class AuthStore {
     if (!data) this._save();
   }
 
+  // Deliberately unguarded, unlike LayoutStore._persist(): if the signing key
+  // or a credential failed to persist, continuing as though it had is worse
+  // than crashing — the next start would silently disagree about who's enrolled.
   _save() {
     mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(this.path, JSON.stringify(this.data, null, 2));
-    chmodSync(this.path, 0o600);
+    writeFileSync(this.path, JSON.stringify(this.data, null, 2), { mode: 0o600 });
+    chmodSync(this.path, 0o600); // corrects an existing file created before this
   }
 
   isEnrolled() {
@@ -178,7 +201,7 @@ export class AuthStore {
   }
 
   credentials() {
-    return this.data.credentials.map((c) => ({ ...c }));
+    return this.data.credentials.map((c) => ({ ...c, transports: [...c.transports] }));
   }
 
   addCredential({ id, publicKey, counter, transports }) {
@@ -229,7 +252,8 @@ export class AuthStore {
     const [payload, sig] = String(value || "").split(".");
     if (!payload || !sig) return null;
     const expected = this._sign(payload);
-    // Compare via Buffers of equal length; timingSafeEqual throws on a mismatch.
+    // timingSafeEqual throws on unequal LENGTH (not unequal content), so the
+    // length check below is a precondition, not an optimization.
     const a = Buffer.from(sig);
     const b = Buffer.from(expected);
     if (a.length !== b.length || !timingSafeEqual(a, b)) return null;

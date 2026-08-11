@@ -33,12 +33,13 @@ export function parseCookies(header) {
  * every valid session passes, exactly as if nobody had ever set up a list at
  * all. This matches `loginHeaderForbidden` in auth-routes.js, which already
  * treats an empty list the same way. Do NOT read an empty list as "nobody is
- * allowed" — `store.isAllowed()` alone can't express this (`[].includes(x)` is
- * always false), so check `allowedLogins().length` explicitly before
- * consulting it. The settings panel can drive the list to empty (removing the
- * last login) with the credential still enrolled, so this is reachable, not
- * theoretical: getting it wrong locks out every session until the allow list
- * gains an entry again, with no way to fix it except returning to the host.
+ * allowed" — a bare `allowedLogins().includes(x)` alone can't express this
+ * (`[].includes(x)` is always false), so check `allowedLogins().length`
+ * explicitly before consulting it. The settings panel can drive the list to
+ * empty (removing the last login) with the credential still enrolled, so this
+ * is reachable, not theoretical: getting it wrong locks out every session
+ * until the allow list gains an entry again, with no way to fix it except
+ * returning to the host.
  */
 export function makeGate({ store, servePort }) {
   return function gate({ localPort, headers }) {

@@ -77,10 +77,6 @@ export class AuthStore {
     return [...this.data.logins];
   }
 
-  isAllowed(login) {
-    return this.data.logins.includes(String(login || "").toLowerCase());
-  }
-
   allowLogin(login) {
     const l = String(login || "").toLowerCase();
     if (l && !this.data.logins.includes(l)) {

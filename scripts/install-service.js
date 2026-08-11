@@ -69,6 +69,13 @@ function installMac() {
     .map(([k, v]) => `      <key>${k}</key><string>${esc(v)}</string>`)
     .join("\n");
 
+  // Remote access is worthless if the host sleeps — nobody can reach a sleeping
+  // Mac over Tailscale. caffeinate holds an idle+system sleep assertion for the
+  // lifetime of the server process only (not global pmset state, so the user's
+  // battery behavior away from the desk is untouched); the assertion dies the
+  // moment the service stops.
+  const program = ["/usr/bin/caffeinate", "-i", "-s", NODE, ENTRY];
+
   const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -76,8 +83,7 @@ function installMac() {
   <key>Label</key><string>${LABEL}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${esc(NODE)}</string>
-    <string>${esc(ENTRY)}</string>
+${program.map((a) => `    <string>${esc(a)}</string>`).join("\n")}
   </array>
   <key>WorkingDirectory</key><string>${esc(REPO)}</string>
   <key>RunAtLoad</key><true/>

@@ -166,19 +166,24 @@ export class AuthStore {
 
   _load() {
     let data = null;
-    let corrupt = false;
     if (existsSync(this.path)) {
       try {
         data = JSON.parse(readFileSync(this.path, "utf8"));
-      } catch {
+      } catch (e) {
         // Starting over is right — a store we can't read can't authorize
         // anyone. Destroying it silently is not: this file holds every
-        // enrolled passkey, so set the original aside and say so.
-        corrupt = true;
-        console.warn(`[fleetview] ${this.path} is unreadable — saved as .corrupt, starting fresh`);
+        // enrolled passkey. Set the original aside under an unused name so a
+        // second incident can't erase the first one's copy, and say where.
+        let corruptPath = `${this.path}.corrupt`;
+        let i = 1;
+        while (existsSync(corruptPath)) corruptPath = `${this.path}.corrupt.${i++}`;
+        console.warn(
+          `[fleetview] could not read ${this.path} (${e.message}); saved to ${corruptPath}, starting fresh`
+        );
+        renameSync(this.path, corruptPath);
+        data = null;
       }
     }
-    if (corrupt) renameSync(this.path, `${this.path}.corrupt`);
     this.data = {
       key: data?.key || randomBytes(32).toString("base64url"),
       credentials: data?.credentials || [],
@@ -187,13 +192,14 @@ export class AuthStore {
     if (!data) this._save();
   }
 
-  // Deliberately unguarded, unlike LayoutStore._persist(): if the signing key
-  // or a credential failed to persist, continuing as though it had is worse
-  // than crashing — the next start would silently disagree about who's enrolled.
   _save() {
     mkdirSync(dirname(this.path), { recursive: true });
+    // Deliberately unguarded, unlike LayoutStore._persist(): a failed write
+    // means the signing key or a credential did not persist, and continuing as
+    // if it had would leave the next start silently disagreeing about who is
+    // enrolled.
     writeFileSync(this.path, JSON.stringify(this.data, null, 2), { mode: 0o600 });
-    chmodSync(this.path, 0o600); // corrects an existing file created before this
+    chmodSync(this.path, 0o600); // corrects an already-existing file
   }
 
   isEnrolled() {

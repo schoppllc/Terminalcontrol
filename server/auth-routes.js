@@ -11,6 +11,14 @@ import { SESSION_COOKIE, parseCookies } from "./auth-gate.js";
 // server restart invalidating an in-flight ceremony is harmless (retry), and
 // persisting them would only widen what an attacker could read.
 const CHALLENGE_TTL_MS = 120_000;
+const ENROLL_WINDOW_MS = 10 * 60_000;
+
+// Whether a new passkey may be registered right now. Deliberately a single
+// module-level timestamp, not AuthStore state: it must NOT survive a restart
+// (a restarted server has no open window until someone at the host opens one
+// again), and it is not a secret worth persisting or revoking.
+let enrollExpiresAt = null;
+const isEnrollOpen = () => enrollExpiresAt !== null && enrollExpiresAt > Date.now();
 
 export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
   const router = Router();
@@ -25,9 +33,21 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
     challenges.delete(key); // single use, success or failure
     return e && e.exp > Date.now() ? e.challenge : null;
   };
-  // Enrollment happens at the machine itself; allowing it over the remote
-  // listener would let a stolen session enroll a second, permanent credential.
-  const isLocal = (req) => req.socket.localPort !== servePort;
+  // Provenance comes from localPort, same as auth-gate.js's gate(): fail
+  // closed on anything that isn't provably a real, distinct local port.
+  const isLocal = (req) => {
+    const p = req.socket.localPort;
+    return typeof p === "number" && !Number.isNaN(p) && p !== servePort;
+  };
+
+  // A forged tailscale-user-login header (any local process can set one; see
+  // auth-gate.js) must never expand who can log in. If the allow list is
+  // non-empty and the header names someone not on it, refuse outright.
+  const loginHeaderForbidden = (req) => {
+    const login = String(req.headers["tailscale-user-login"] || "").toLowerCase();
+    const allowed = store.allowedLogins();
+    return Boolean(login) && allowed.length > 0 && !allowed.includes(login);
+  };
 
   const sessionOf = (req) => {
     const raw = parseCookies(req.headers.cookie)[SESSION_COOKIE];
@@ -41,11 +61,30 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
       enrolled: store.isEnrolled(),
       login: claims?.login || null,
       canEnroll: isLocal(req),
+      enrollOpen: isEnrollOpen(),
     });
   });
 
-  router.post("/auth/register/options", async (req, res) => {
+  // Enrollment window controls: local listener only. A stolen remote session
+  // must never be able to open the window that lets it add a credential.
+  router.post("/auth/enroll/open", (req, res) => {
     if (!isLocal(req)) return res.status(403).json({ error: "enroll at the host" });
+    enrollExpiresAt = Date.now() + ENROLL_WINDOW_MS;
+    res.json({ open: true, expiresAt: enrollExpiresAt });
+  });
+
+  router.post("/auth/enroll/close", (req, res) => {
+    if (!isLocal(req)) return res.status(403).json({ error: "enroll at the host" });
+    enrollExpiresAt = null;
+    res.json({ open: false });
+  });
+
+  // Registration happens over the tailnet https origin (MagicDNS), not
+  // localhost — WebAuthn requires rp.id to match the calling page's own
+  // domain, so a localhost-bound ceremony can never succeed against this
+  // rpID. The enrollment window, not the listening port, is the gate here.
+  router.post("/auth/register/options", async (req, res) => {
+    if (!isEnrollOpen()) return res.status(403).json({ error: "enrollment closed" });
     const options = await generateRegistrationOptions({
       rpName: "FleetView",
       rpID,
@@ -65,7 +104,7 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
   });
 
   router.post("/auth/register/verify", async (req, res) => {
-    if (!isLocal(req)) return res.status(403).json({ error: "enroll at the host" });
+    if (!isEnrollOpen()) return res.status(403).json({ error: "enrollment closed" });
     const expectedChallenge = takeChallenge("register");
     if (!expectedChallenge) return res.status(400).json({ error: "no challenge" });
     let verification;
@@ -76,7 +115,8 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
         expectedOrigin: origin,
         expectedRPID: rpID,
       });
-    } catch {
+    } catch (err) {
+      console.warn(`[fleetview] registration verification failed: ${err.message}`);
       return res.status(400).json({ verified: false });
     }
     if (!verification.verified) return res.status(400).json({ verified: false });
@@ -87,13 +127,17 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
       counter: credential.counter,
       transports: credential.transports || [],
     });
-    const login = String(req.body?.fleetLogin || "").toLowerCase();
+    // The enrolling device's tailnet identity is the only auto-added login,
+    // and only while the window is open — a curated allow list, not a
+    // self-service one. No header, no addition (never invent "local" here).
+    const login = String(req.headers["tailscale-user-login"] || "").toLowerCase();
     if (login) store.allowLogin(login);
     res.json({ verified: true });
   });
 
-  router.post("/auth/login/options", async (_req, res) => {
+  router.post("/auth/login/options", async (req, res) => {
     if (!store.isEnrolled()) return res.status(409).json({ error: "no credential enrolled" });
+    if (loginHeaderForbidden(req)) return res.status(403).json({ error: "forbidden-login" });
     const options = await generateAuthenticationOptions({
       rpID,
       userVerification: "required",
@@ -107,6 +151,9 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
   });
 
   router.post("/auth/login/verify", async (req, res) => {
+    // Re-check independently of /auth/login/options — never trust an earlier
+    // request's decision for this one.
+    if (loginHeaderForbidden(req)) return res.status(401).json({ verified: false });
     const expectedChallenge = takeChallenge("login");
     if (!expectedChallenge) return res.status(401).json({ verified: false });
     const stored = store.credentials().find((c) => c.id === req.body?.id);
@@ -126,7 +173,8 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
           transports: stored.transports,
         },
       });
-    } catch {
+    } catch (err) {
+      console.warn(`[fleetview] authentication verification failed: ${err.message}`);
       return res.status(401).json({ verified: false });
     }
     if (!verification.verified) return res.status(401).json({ verified: false });
@@ -135,11 +183,11 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
     // The tailnet identity is a label, not the credential: the passkey already
     // proved who this is. Falling back to the first allowed login keeps the
     // cookie valid when the header is absent (e.g. enrollment at the host).
+    // This never grows the allow list — that only happens during enrollment.
     const login =
       String(req.headers["tailscale-user-login"] || "").toLowerCase() ||
       store.allowedLogins()[0] ||
       "local";
-    store.allowLogin(login);
     res.cookie(SESSION_COOKIE, store.mintSession(login, sessionTtlMs), {
       httpOnly: true,
       secure: true,

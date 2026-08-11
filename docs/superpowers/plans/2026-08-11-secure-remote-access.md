@@ -1037,7 +1037,7 @@ app.use(express.static(DIST));
 
 // Everything below is shells and shell state. On the remote listener a valid
 // passkey session is required; on loopback nothing changes.
-const AUTH_PATHS = new Set([
+const AUTH_ROUTES = new Set([
   "/auth/status",
   "/auth/enroll/open",
   "/auth/enroll/close",
@@ -1050,7 +1050,7 @@ const AUTH_PATHS = new Set([
 app.use((req, res, next) => {
   // Exact membership, not a prefix test: a prefix would silently hand any future
   // /auth/* route an unauthenticated pass.
-  if (AUTH_PATHS.has(req.path)) return next();
+  if (AUTH_ROUTES.has(req.path)) return next();
   const verdict = gate({ localPort: req.socket.localPort, headers: req.headers });
   if (verdict.ok) {
     // Slide the window: an active session shouldn't expire mid-use. Re-issuing

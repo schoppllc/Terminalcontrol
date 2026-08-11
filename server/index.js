@@ -169,12 +169,20 @@ const AUTH_ROUTES = new Set([
   "/auth/login/options",
   "/auth/login/verify",
   "/auth/logout",
+  "/auth/logins",
 ]);
+// /auth/logins/:login (DELETE only) is parameterised, so exact membership
+// can't cover it. Rather than reopen the prefix bypass Task 5 closed (which
+// would silently exempt ANY future path under /auth/logins/, any method),
+// this checks the DELETE verb explicitly — the only route that needs it —
+// so nothing else can piggyback on the prefix. The route itself is still
+// isLocal-gated in auth-routes.js regardless of what this exempts.
+const isDeleteLoginRoute = (req) => req.method === "DELETE" && req.path.startsWith("/auth/logins/");
 
 // Everything below is shells and shell state. On the remote listener a valid
 // passkey session is required; on loopback nothing changes.
 app.use((req, res, next) => {
-  if (AUTH_ROUTES.has(req.path)) return next();
+  if (AUTH_ROUTES.has(req.path) || isDeleteLoginRoute(req)) return next();
   const verdict = gate({ localPort: req.socket.localPort, headers: req.headers });
   if (verdict.ok) {
     // Slide the window: an active session shouldn't expire mid-use. Re-issuing

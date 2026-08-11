@@ -3,6 +3,8 @@ import { play } from "./sound";
 import { setTabAttention } from "./tab";
 import { initTasks, applyRemoteTasks, closeTasksIfOpen } from "./tasks";
 import { getAppearance, setAppearance, xtermTheme, xtermFontSize } from "./theme";
+import { ensureAuthenticated } from "./auth";
+import { initSettings } from "./settings";
 
 const grid = document.getElementById("grid")!;
 const scrim = document.getElementById("scrim")!;
@@ -1116,13 +1118,20 @@ applyAppearance();
 renderQueue(); // draw the idle favicon / base title before any attention arrives
 initTasks(); // task-list sidebar (tree arrives via the control socket)
 
-// SESSION must be settled before anything talks to the server about panes: on a
-// fresh tab it may reclaim the workspace this window held before the browser
-// restarted, rather than minting a new (empty) one.
-resolveSession().then(() => {
-  connectControl();
-  loadLayouts();
-  loadPrefs();
-  setCurrentLayout(currentLayout); // restore the indicator after a refresh
-  renderWorkspaces(); // empty window? offer the workspaces nobody is holding
+// Authenticate before anything talks to the server about panes: on the remote
+// listener every one of those calls would 401 and the grid would render empty,
+// which looks like data loss rather than a locked door.
+ensureAuthenticated().then((ok) => {
+  if (!ok) return;
+  initSettings(); // host-only settings panel; no-ops itself off the local listener
+  // SESSION must be settled before anything talks to the server about panes: on
+  // a fresh tab it may reclaim the workspace this window held before the
+  // browser restarted, rather than minting a new (empty) one.
+  resolveSession().then(() => {
+    connectControl();
+    loadLayouts();
+    loadPrefs();
+    setCurrentLayout(currentLayout); // restore the indicator after a refresh
+    renderWorkspaces(); // empty window? offer the workspaces nobody is holding
+  });
 });

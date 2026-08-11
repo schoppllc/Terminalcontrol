@@ -89,6 +89,19 @@ export class AuthStore {
     }
   }
 
+  // Removing the last allowed login is permitted: an empty list means "no
+  // header check" (the documented pre-enrollment state), not a lockout. An
+  // absent/empty login, or one not on the list, is a silent no-op — never
+  // throws, never touches the file.
+  removeLogin(login) {
+    const l = String(login || "").toLowerCase();
+    const next = this.data.logins.filter((x) => x !== l);
+    if (next.length !== this.data.logins.length) {
+      this.data.logins = next;
+      this._save();
+    }
+  }
+
   _sign(payloadB64) {
     return createHmac("sha256", this.data.key).update(payloadB64).digest("base64url");
   }

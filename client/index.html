@@ -24,11 +24,14 @@
       <button id="openBtn">Open</button>
       <button id="saveBtn">Save layout</button>
       <button id="tasksBtn" title="Show / hide the task list">✓ Tasks</button>
+      <!-- Host-only: unhidden by settings.ts, and only when this page loaded
+           from the local listener (canEnroll). Never shown to a remote device. -->
+      <button id="settingsBtn" class="icon" title="Remote access settings" hidden>⚙</button>
       <button id="addBtn">+ Terminal</button>
     </header>
 
     <!-- Task list sidebar (collapsible, closed by default) -->
-    <aside id="tasks">
+    <aside id="tasks" class="side-panel">
       <div class="tasks-head">
         <span class="tasks-title">✓ Tasks</span>
         <label class="tasks-hidedone" title="Hide tasks that are fully completed">
@@ -40,6 +43,46 @@
         <input id="taskInput" type="text" placeholder="Add a task…" />
       </div>
       <div id="taskList" class="tasks-list"></div>
+    </aside>
+
+    <!-- Remote access gate. Hidden on localhost, where the server never asks. -->
+    <div id="authgate" hidden>
+      <div class="authbox">
+        <div class="authtitle">FleetView</div>
+        <p class="authmsg" id="authmsg"></p>
+        <button id="authbtn" class="authbtn"></button>
+      </div>
+    </div>
+
+    <!-- Host-only settings panel: enrollment window + allowed logins. Exists
+         only for whoever is sitting at the Mac — stays `hidden`, and its
+         opener button too, unless settings.ts confirms canEnroll. Every
+         action here is also guarded server-side (isLocal), so even an
+         unhidden copy on a remote origin could not act. -->
+    <aside id="settings" class="side-panel" hidden>
+      <div class="tasks-head settings-head">
+        <span class="tasks-title settings-title">⚙ Remote access</span>
+        <button id="settingsClose" class="icon" title="Close">✕</button>
+      </div>
+      <div class="settings-body">
+        <div class="settings-section">
+          <div class="settings-label">Tailnet URL</div>
+          <div class="settings-url" id="settingsUrl">—</div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-label">Passkey enrollment</div>
+          <p class="settings-hint" id="settingsEnrollMsg"></p>
+          <button id="settingsEnrollBtn" class="settings-btn"></button>
+        </div>
+        <div class="settings-section">
+          <div class="settings-label">Allowed logins</div>
+          <div class="settings-add">
+            <input id="settingsLoginInput" type="text" placeholder="user@example.com" />
+            <button id="settingsLoginAdd">Add</button>
+          </div>
+          <div id="settingsLogins" class="settings-logins"></div>
+        </div>
+      </div>
     </aside>
 
     <main id="grid">

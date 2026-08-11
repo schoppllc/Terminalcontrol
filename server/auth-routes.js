@@ -62,6 +62,12 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
       login: claims?.login || null,
       canEnroll: isLocal(req),
       enrollOpen: isEnrollOpen(),
+      // Not new exposure: rpID and enrollOpen (above) are already sent to any
+      // caller via /auth/login/options and this same endpoint respectively.
+      // The settings panel (host-only UI, but this data isn't sensitive) uses
+      // these to show which URL to visit and how long enrollment stays open.
+      rpID,
+      enrollExpiresAt,
     });
   });
 
@@ -77,6 +83,28 @@ export function makeAuthRouter({ store, rpID, servePort, sessionTtlMs }) {
     if (!isLocal(req)) return res.status(403).json({ error: "enroll at the host" });
     enrollExpiresAt = null;
     res.json({ open: false });
+  });
+
+  // The allowed-logins list itself: local listener only, same reasoning as the
+  // enrollment window above — a stolen remote session must never be able to
+  // grow or inspect who else is allowed in.
+  router.get("/auth/logins", (req, res) => {
+    if (!isLocal(req)) return res.status(403).json({ error: "host only" });
+    res.json({ logins: store.allowedLogins() });
+  });
+
+  router.post("/auth/logins", (req, res) => {
+    if (!isLocal(req)) return res.status(403).json({ error: "host only" });
+    const login = String(req.body?.login || "").trim().toLowerCase();
+    if (!login) return res.status(400).json({ error: "empty login" });
+    store.allowLogin(login);
+    res.json({ logins: store.allowedLogins() });
+  });
+
+  router.delete("/auth/logins/:login", (req, res) => {
+    if (!isLocal(req)) return res.status(403).json({ error: "host only" });
+    store.removeLogin(String(req.params.login || "").toLowerCase());
+    res.json({ logins: store.allowedLogins() });
   });
 
   // Registration happens over the tailnet https origin (MagicDNS), not

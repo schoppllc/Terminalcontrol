@@ -865,6 +865,8 @@ git commit -m "feat(auth): WebAuthn registration and login routes"
 
 **Files:**
 - Modify: `server/index.js` — imports at `1-15`, constants near `21-30`, router mount after the `sameOrigin` middleware at `125-127`, `upgrade` handler at `410-444`, `EADDRINUSE` text at `448-459`, listener setup at `460-468`.
+
+**Middleware order is load-bearing.** `express.static(DIST)` must be mounted BEFORE the gate, or the remote origin cannot serve the very bundle that runs the WebAuthn ceremony, and enrollment becomes impossible. The existing `app.use(express.static(DIST))` near the end of the file moves up; only the SPA catch-all stays below.
 - Test: `scripts/tmp-test-server-gate.mjs` (throwaway)
 
 **Interfaces:**
@@ -1026,10 +1028,29 @@ if (RP_ID) {
   app.use(makeAuthRouter({ store: authStore, rpID: RP_ID, servePort: SERVE_PORT, sessionTtlMs: SESSION_TTL_MS }));
 }
 
+// The SPA shell and its bundle MUST be served before the gate. The remote
+// origin is the only place enrollment can happen, and the page that runs the
+// WebAuthn ceremony cannot load itself if its own `type="module"` script comes
+// back as a 401 with an HTML content-type — browsers refuse it on MIME grounds.
+// Static files are public code and the visitor is already on the tailnet.
+app.use(express.static(DIST));
+
 // Everything below is shells and shell state. On the remote listener a valid
 // passkey session is required; on loopback nothing changes.
+const AUTH_PATHS = new Set([
+  "/auth/status",
+  "/auth/enroll/open",
+  "/auth/enroll/close",
+  "/auth/register/options",
+  "/auth/register/verify",
+  "/auth/login/options",
+  "/auth/login/verify",
+  "/auth/logout",
+]);
 app.use((req, res, next) => {
-  if (req.path.startsWith("/auth/")) return next();
+  // Exact membership, not a prefix test: a prefix would silently hand any future
+  // /auth/* route an unauthenticated pass.
+  if (AUTH_PATHS.has(req.path)) return next();
   const verdict = gate({ localPort: req.socket.localPort, headers: req.headers });
   if (verdict.ok) {
     // Slide the window: an active session shouldn't expire mid-use. Re-issuing

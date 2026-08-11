@@ -1,0 +1,114 @@
+import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
+import { dirname } from "node:path";
+
+// Credentials + the session signing key for remote access.
+//
+// The signing key is the revocation lever: rotating it invalidates every
+// outstanding cookie at once, which is what `npm run auth:reset` is for when a
+// device is lost. Because the key lives here, the file is 0600.
+export class AuthStore {
+  constructor(path) {
+    this.path = path;
+    this._load();
+  }
+
+  _load() {
+    let data = null;
+    if (existsSync(this.path)) {
+      try {
+        data = JSON.parse(readFileSync(this.path, "utf8"));
+      } catch {
+        data = null; // corrupt file: start over rather than crash the server
+      }
+    }
+    this.data = {
+      key: data?.key || randomBytes(32).toString("base64url"),
+      credentials: data?.credentials || [],
+      logins: data?.logins || [],
+    };
+    if (!data) this._save();
+  }
+
+  _save() {
+    mkdirSync(dirname(this.path), { recursive: true });
+    writeFileSync(this.path, JSON.stringify(this.data, null, 2));
+    chmodSync(this.path, 0o600);
+  }
+
+  isEnrolled() {
+    return this.data.credentials.length > 0;
+  }
+
+  credentials() {
+    return this.data.credentials.map((c) => ({ ...c }));
+  }
+
+  addCredential({ id, publicKey, counter, transports }) {
+    this.data.credentials.push({
+      id,
+      publicKey,
+      counter: counter || 0,
+      transports: transports || [],
+    });
+    this._save();
+  }
+
+  updateCounter(id, counter) {
+    const c = this.data.credentials.find((x) => x.id === id);
+    if (!c) return;
+    c.counter = counter;
+    this._save();
+  }
+
+  allowedLogins() {
+    return [...this.data.logins];
+  }
+
+  isAllowed(login) {
+    return this.data.logins.includes(String(login || "").toLowerCase());
+  }
+
+  allowLogin(login) {
+    const l = String(login || "").toLowerCase();
+    if (l && !this.data.logins.includes(l)) {
+      this.data.logins.push(l);
+      this._save();
+    }
+  }
+
+  _sign(payloadB64) {
+    return createHmac("sha256", this.data.key).update(payloadB64).digest("base64url");
+  }
+
+  mintSession(login, ttlMs) {
+    const payload = Buffer.from(
+      JSON.stringify({ login, exp: Date.now() + ttlMs })
+    ).toString("base64url");
+    return `${payload}.${this._sign(payload)}`;
+  }
+
+  verifySession(value) {
+    const [payload, sig] = String(value || "").split(".");
+    if (!payload || !sig) return null;
+    const expected = this._sign(payload);
+    // Compare via Buffers of equal length; timingSafeEqual throws on a mismatch.
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+    let claims;
+    try {
+      claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    } catch {
+      return null;
+    }
+    if (!claims?.exp || claims.exp < Date.now()) return null;
+    return claims;
+  }
+
+  reset() {
+    this.data.key = randomBytes(32).toString("base64url");
+    this.data.credentials = [];
+    this._save();
+  }
+}

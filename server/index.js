@@ -34,6 +34,22 @@ const isLoopback = HOST === "127.0.0.1" || HOST === "::1" || HOST === "localhost
 // request arrived — see server/auth-gate.js. 4281 is deliberately avoided: the
 // EADDRINUSE message below tells users to retry there.
 const SERVE_PORT = Number(process.env.FLEET_SERVE_PORT) || 4290;
+// gate() and isLocal() (auth-gate.js / auth-routes.js) both decide "local vs.
+// remote" purely by comparing a request's localPort to SERVE_PORT — so if the
+// two ports are equal, every request landing on PORT, including the host's
+// own browser, is misclassified as remote and locked out (enrollment itself
+// 403s, since that's also gated on being "local"), with no recovery but
+// changing the env var. Fail readably instead of shipping a silent lockout.
+if (PORT === SERVE_PORT) {
+  console.error(
+    `\n[fleetview] FLEET_PORT and FLEET_SERVE_PORT are both ${PORT} — they must be different.\n` +
+      `  The local listener and the gated remote listener can't share a port: every\n` +
+      `  request (including your own, at the host) would be treated as remote and\n` +
+      `  refused. Pick a different value for one of them, e.g.:\n` +
+      `    FLEET_SERVE_PORT=4290 npm start\n`
+  );
+  process.exit(1);
+}
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12h, refreshed on activity
 const authStore = new AuthStore(join(homedir(), ".fleetview", "auth.json"));
 const RP_ID = tailnetName();
@@ -155,6 +171,17 @@ app.use(express.json({ limit: "30mb" }));
 
 if (RP_ID) {
   app.use(makeAuthRouter({ store: authStore, rpID: RP_ID, servePort: SERVE_PORT, sessionTtlMs: SESSION_TTL_MS }));
+} else {
+  // No RP ID means the remote listener never starts below, so 4280 is the only
+  // reachable port and it's never gated — but the client's boot chain always
+  // fetches /auth/status first. Without this, that request falls through to
+  // the SPA catch-all and comes back as HTML; the client's res.json() throws,
+  // and nothing downstream in the boot chain ever runs (blank grid, no error).
+  // This is exactly "local, unrestricted" — the same shape gate() already
+  // produces for any request on this listener.
+  app.get("/auth/status", (_req, res) =>
+    res.json({ authenticated: true, canEnroll: true, enrolled: false, enrollOpen: false, login: null, rpID: null })
+  );
 }
 
 // The exact set of paths auth-routes.js mounts. A prefix check would let any
@@ -170,6 +197,7 @@ const AUTH_ROUTES = new Set([
   "/auth/login/verify",
   "/auth/logout",
   "/auth/logins",
+  "/auth/reset",
 ]);
 // /auth/logins/:login (DELETE only) is parameterised, so exact membership
 // can't cover it. Rather than reopen the prefix bypass Task 5 closed (which

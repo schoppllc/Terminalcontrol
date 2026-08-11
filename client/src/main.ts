@@ -1125,19 +1125,34 @@ initTasks(); // task-list sidebar (tree arrives via the control socket)
 // One `/auth/status` fetch, shared with both ensureAuthenticated() and
 // initSettings() below, instead of each fetching its own (that was a real
 // double round-trip on every boot).
-authStatus().then((status) => {
-  ensureAuthenticated(status).then((ok) => {
-    if (!ok) return;
-    initSettings(status); // host-only settings panel; no-ops itself off the local listener
-    // SESSION must be settled before anything talks to the server about panes:
-    // on a fresh tab it may reclaim the workspace this window held before the
-    // browser restarted, rather than minting a new (empty) one.
-    resolveSession().then(() => {
-      connectControl();
-      loadLayouts();
-      loadPrefs();
-      setCurrentLayout(currentLayout); // restore the indicator after a refresh
-      renderWorkspaces(); // empty window? offer the workspaces nobody is holding
+//
+// The fetch (or its res.json()) can fail outright — a non-JSON response, a
+// network blip, launchd starting FleetView before tailscaled is ready. That
+// must never leave the boot chain hanging with a blank grid and no error: on
+// failure we fall back to the same "local, unrestricted" shape the server
+// itself now answers with when there's nothing to gate against (see
+// server/index.js), so a local user is never blocked. A remote user hitting
+// this fallback still lands on a real screen, not silence, because the normal
+// server-side fix above means this catch is a last-resort safety net, not the
+// common path.
+authStatus()
+  .catch((e) => {
+    console.error("[fleetview] /auth/status failed — booting as local rather than hanging on a blank page", e);
+    return { authenticated: true, canEnroll: true, enrolled: false, enrollOpen: false, login: null, rpID: null };
+  })
+  .then((status) => {
+    ensureAuthenticated(status).then((ok) => {
+      if (!ok) return;
+      initSettings(status); // host-only settings panel; no-ops itself off the local listener
+      // SESSION must be settled before anything talks to the server about panes:
+      // on a fresh tab it may reclaim the workspace this window held before the
+      // browser restarted, rather than minting a new (empty) one.
+      resolveSession().then(() => {
+        connectControl();
+        loadLayouts();
+        loadPrefs();
+        setCurrentLayout(currentLayout); // restore the indicator after a refresh
+        renderWorkspaces(); // empty window? offer the workspaces nobody is holding
+      });
     });
   });
-});
